@@ -1,0 +1,20 @@
+default arch
+timeout 0
+
+entry android
+  title Android
+
+entry arch
+  title Arch Linux
+  kernel /teto/arch/Image
+  initrd /teto/arch/initramfs.img
+  dtb    /teto/arch/dtb
+  cmdline noquiet loglevel=2 console=tty0 earlycon=tty0 keep_bootcon 
+  root=PARTLABEL=userdata fbcon=rotate:1 fbcon=font:ter-216n rw
+
+entry arch-debug
+  title Arch debug
+  kernel /teto/arch-debug/Image
+  initrd /teto/arch-debug/initramfs.img
+  dtb    /teto/arch-debug/dtb
+  cmdline noquiet loglevel=7 console=tty0 earlycon=tty0 keep_bootcon root=PARTLABEL=userdata fbcon=rotate:1 fbcon=font:ter-216n rw

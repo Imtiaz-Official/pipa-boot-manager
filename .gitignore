@@ -53,3 +53,13 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+# teto_bootloader build
+teto_bootloader/teto_bootloader.elf
+teto_bootloader/teto_bootloader.bin
+teto_bootloader/teto_bootloader.bin.gz
+teto_bootloader/teto_bootloader.Image.gz-dtb
+teto_bootloader/teto_bootloader.img
+teto_bootloader/teto_img.c
+teto_bootloader/teto_img.h
+teto_bootloader/out/

@@ -1,0 +1,17 @@
+#!/usr/bin/ash
+
+run_hook() {
+    mount_handler="mount_android_subfolder"
+}
+
+mount_android_subfolder() {
+    msg ":: Mounting userdata and binding /linux..."
+
+    mkdir -p /tmp_userdata
+    mount -t f2fs -o rw,noatime,nodiratime,inline_xattr,data_flush "$root" /tmp_userdata
+    if [ ! -d /tmp_userdata/linux ]; then
+        err "CRITICAL: /linux not found on userdata"
+        launch_interactive_shell
+    fi
+    mount --bind /tmp_userdata/linux "$1"
+}

@@ -1,0 +1,10 @@
+#!/bin/bash
+
+build() {
+    add_runscript
+    add_module f2fs
+}
+
+help() {
+    echo "Bind /linux from userdata as Arch root"
+}
