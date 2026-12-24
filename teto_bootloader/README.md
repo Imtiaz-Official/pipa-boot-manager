@@ -1,6 +1,6 @@
 # teto_bootloader
 
-v0.1.0 First release
+v0.1.1
 
 Boot selector for the Xiaomi Pad 6 (`pipa`). ABL loads it like an ARM64 kernel. The menu picks Android or a Linux entry.
 

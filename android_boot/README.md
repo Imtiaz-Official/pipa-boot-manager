@@ -1,6 +1,6 @@
 # Arch Linux: kernels on `cust`, root on `userdata`
 
-v0.1.0 First release
+v0.1.1
 
 teto (slot B) reads `/teto/teto.cfg` and kernels from GPT partition `cust`. The Linux rootfs stays on `userdata` in `/linux`.
 
