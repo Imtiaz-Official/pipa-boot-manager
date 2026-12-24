@@ -1,4 +1,5 @@
 #include "font_ter232n.h"
+#include "minilibc.h"
 
 static int glyph_for(uint32_t cp)
 {
@@ -109,34 +110,66 @@ void fb_puts(int x, int y, int scale, const char *utf8, uint32_t fg, uint32_t bg
 
 static int print_x;
 static int print_y;
+static int print_top;
 static uint32_t print_fg = FB_COLOR_RED;
 static uint32_t print_bg = FB_COLOR_BLACK;
 static const int print_scale = 1;
 static const int cell_w = FONT_W; /* scale 1 */
 static const int cell_h = FONT_H;
 
+/* 32-byte stores: FB is Normal-NC, so a pixel loop is the slow path. */
+static void fb_fill_pixels(uint32_t *dst, unsigned n, uint32_t color)
+{
+	uint64_t pair = ((uint64_t)color << 32) | color;
+	uint64_t *d64;
+
+	while (n && ((uintptr_t)dst & 7u)) {
+		*dst++ = color;
+		n--;
+	}
+	d64 = (uint64_t *)dst;
+	while (n >= 8) {
+		d64[0] = pair;
+		d64[1] = pair;
+		d64[2] = pair;
+		d64[3] = pair;
+		d64 += 4;
+		n -= 8;
+	}
+	dst = (uint32_t *)d64;
+	while (n--)
+		*dst++ = color;
+}
+
 static void fb_scroll(int rows, uint32_t bg)
 {
-	/* 64 bits at a time: FB_STRIDE * rows and the whole buffer are even (1800 px) */
-	volatile uint64_t *fb = (volatile uint64_t *)FB_ADDR;
-	unsigned shift = (unsigned)rows * FB_STRIDE / 2;
-	unsigned total = (unsigned)FB_HEIGHT * FB_STRIDE / 2;
-	uint64_t fill = ((uint64_t)bg << 32) | bg;
-	unsigned i;
+	uint8_t *fb = (uint8_t *)FB_ADDR;
+	unsigned top, row_bytes, shift, total, keep;
 
-	if (rows <= 0 || rows >= FB_HEIGHT)
+	if (print_top < 0)
+		top = 0;
+	else if (print_top >= FB_HEIGHT)
+		return;
+	else
+		top = (unsigned)print_top;
+
+	if (rows <= 0 || (unsigned)rows >= FB_HEIGHT - top)
 		return;
 
-	for (i = 0; i + shift < total; i++)
-		fb[i] = fb[i + shift];
-	for (; i < total; i++)
-		fb[i] = fill;
+	row_bytes = FB_STRIDE * 4u;
+	shift = (unsigned)rows * row_bytes;
+	total = (FB_HEIGHT - top) * row_bytes;
+	keep = total - shift;
+
+	/* Only the console from print_top down; leave the menu/logo in place. */
+	memmove(fb + top * row_bytes, fb + top * row_bytes + shift, keep);
+	fb_fill_pixels((uint32_t *)(fb + top * row_bytes + keep),
+		       shift / 4u, bg);
 }
 
 void fb_fill_rows(int y0, int y1, uint32_t color)
 {
-	volatile uint32_t *fb = (volatile uint32_t *)FB_ADDR;
-	unsigned i, start, end;
+	uint32_t *fb = (uint32_t *)FB_ADDR;
 
 	if (y0 < 0)
 		y0 = 0;
@@ -144,10 +177,8 @@ void fb_fill_rows(int y0, int y1, uint32_t color)
 		y1 = FB_HEIGHT;
 	if (y0 >= y1)
 		return;
-	start = (unsigned)y0 * FB_STRIDE;
-	end = (unsigned)y1 * FB_STRIDE;
-	for (i = start; i < end; i++)
-		fb[i] = color;
+	fb_fill_pixels(fb + (unsigned)y0 * FB_STRIDE,
+		       (unsigned)(y1 - y0) * FB_STRIDE, color);
 	asm volatile("dsb sy" ::: "memory");
 }
 
@@ -167,7 +198,7 @@ int fb_text_width(const char *utf8, int scale)
 
 void fb_fill_rect(int x, int y, int w, int h, uint32_t color)
 {
-	volatile uint32_t *fb = (volatile uint32_t *)FB_ADDR;
+	uint32_t *fb = (uint32_t *)FB_ADDR;
 	int x0 = x < 0 ? 0 : x;
 	int y0 = y < 0 ? 0 : y;
 	int x1 = x + w > FB_WIDTH ? FB_WIDTH : x + w;
@@ -176,11 +207,9 @@ void fb_fill_rect(int x, int y, int w, int h, uint32_t color)
 	if (x0 >= x1 || y0 >= y1)
 		return;
 
-	for (int py = y0; py < y1; py++) {
-		volatile uint32_t *row = fb + (unsigned)py * FB_STRIDE;
-		for (int px = x0; px < x1; px++)
-			row[px] = color;
-	}
+	for (int py = y0; py < y1; py++)
+		fb_fill_pixels(fb + (unsigned)py * FB_STRIDE + (unsigned)x0,
+			       (unsigned)(x1 - x0), color);
 	asm volatile("dsb sy" ::: "memory");
 }
 
@@ -255,6 +284,7 @@ void fb_print_goto(int x, int y)
 {
 	print_x = x;
 	print_y = y;
+	print_top = y;
 }
 
 int fb_print_y(void)
@@ -291,6 +321,8 @@ void fb_print(const char *str)
 		if (print_y + cell_h > FB_HEIGHT) {
 			fb_scroll(cell_h, print_bg);
 			print_y -= cell_h;
+			if (print_y < print_top)
+				print_y = print_top;
 		}
 	}
 	asm volatile("dsb sy" ::: "memory");

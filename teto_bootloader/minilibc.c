@@ -2,9 +2,9 @@
 #include <stdint.h>
 
 /*
- * Memory in teto is Normal-NC and the I-cache is sometimes off, so byte loops
- * are very slow. Copy 8 bytes at a time once the source is aligned; the store
- * may be unaligned because mmu_init clears SCTLR.A.
+ * Memory in teto is Normal-NC, so byte loops are slow. Copy 32 bytes at a
+ * time once the source is aligned; the store may be unaligned because
+ * mmu_init clears SCTLR.A.
  * Without -fno-tree-loop-distribute-patterns GCC would turn these loops back
  * into a memcpy call (recursion).
  */

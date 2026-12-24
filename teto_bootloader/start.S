@@ -199,11 +199,14 @@ mmu_init:
 	adrp	x6, exc_recover
 	add	x6, x6, :lo12:exc_recover
 	str	x5, [x6]
+	ic	iallu
+	dsb	sy
+	isb
 	mrs	x4, sctlr_el1
 	orr	x4, x4, #1
+	orr	x4, x4, #(1 << 12)	/* I-cache on */
 	bic	x4, x4, #(1 << 1)	/* A=0: unaligned accesses are allowed (memcpy) */
-	bic	x4, x4, #(1 << 2)
-	bic	x4, x4, #(1 << 12)
+	bic	x4, x4, #(1 << 2)	/* D-cache off while maps are Normal-NC / Device */
 	bic	x4, x4, #(1 << 19)
 	msr	sctlr_el1, x4
 	isb
@@ -228,11 +231,14 @@ mmu_el2:
 	adrp	x6, exc_recover
 	add	x6, x6, :lo12:exc_recover
 	str	x5, [x6]
+	ic	ialluis
+	dsb	sy
+	isb
 	mrs	x4, sctlr_el2
 	orr	x4, x4, #1
+	orr	x4, x4, #(1 << 12)	/* I-cache on */
 	bic	x4, x4, #(1 << 1)	/* A=0 */
-	bic	x4, x4, #(1 << 2)
-	bic	x4, x4, #(1 << 12)
+	bic	x4, x4, #(1 << 2)	/* D-cache off */
 	bic	x4, x4, #(1 << 19)
 	msr	sctlr_el2, x4
 	isb
