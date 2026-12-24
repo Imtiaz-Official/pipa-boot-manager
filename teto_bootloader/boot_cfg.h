@@ -1,9 +1,10 @@
 #pragma once
 
 #define BOOT_CFG_MAX 8
-#define BOOT_PATH_MAX 160
+#define BOOT_PATH_MAX 192
 #define BOOT_CMDLINE_MAX 512
 #define BOOT_TITLE_MAX 48
+#define BOOT_PART_MAX 48
 
 enum boot_type {
 	BOOT_ANDROID = 1,
@@ -30,5 +31,16 @@ struct boot_cfg {
 /* Parse teto.cfg text. Returns 0 on success. */
 int boot_cfg_parse(struct boot_cfg *cfg, const char *text, unsigned len);
 
-/* Built-in fallback: Android + one Arch entry with default paths. */
-void boot_cfg_fallback(struct boot_cfg *cfg, int have_linux);
+/* Built-in fallback: Android only. Linux needs a valid teto.cfg. */
+void boot_cfg_fallback(struct boot_cfg *cfg);
+
+/* Fill missing cmdline. Kernel/initrd/dtb must already name a volume. */
+void boot_cfg_apply_defaults(struct boot_cfg *cfg);
+
+/*
+ * Split "LABEL=foo:/boot/Image" or "PARTLABEL=cust:/teto/Image".
+ * Returns 0 on success. A bare path is rejected.
+ */
+int boot_split_spec(const char *in,
+		    char *part, unsigned part_cap,
+		    char *path, unsigned path_cap);

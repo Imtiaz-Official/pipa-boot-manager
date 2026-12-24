@@ -15,6 +15,11 @@ int gpt_find_lun(uint8_t lun, const char *name, struct gpt_part *out);
 /* LUN 0, then 1..5. */
 int gpt_find(const char *name, struct gpt_part *out);
 
+#define GPT_LIST_MAX 64u
+
+/* Collect partitions from LUN 0..5. Returns 0 if at least one was found. */
+int gpt_list(struct gpt_part *out, unsigned cap, unsigned *n_out);
+
 /* Find <base>_<slot> (for example "boot_a") on the given LUN. */
 int gpt_find_slotted(uint8_t lun, const char *base_name, char slot, struct gpt_part *out);
 

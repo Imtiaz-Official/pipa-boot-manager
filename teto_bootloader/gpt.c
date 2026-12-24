@@ -138,6 +138,73 @@ int gpt_find(const char *name, struct gpt_part *out)
 	return -13;
 }
 
+static int gpt_list_lun(uint8_t lun, struct gpt_part *out, unsigned cap, unsigned *n)
+{
+	uint64_t entry_lba;
+	uint32_t num_entries, entry_size, blks;
+	int rc;
+
+	rc = ufs_read_blocks(lun, 1, 1, bounce);
+	if (rc)
+		return rc;
+	if (memcmp(bounce, "EFI PART", 8) != 0)
+		return -10;
+
+	entry_lba = rd64(bounce + 72);
+	num_entries = rd32(bounce + 80);
+	entry_size = rd32(bounce + 84);
+
+	if (entry_size < 128 || entry_size > UFS_BLOCK_SIZE ||
+	    (UFS_BLOCK_SIZE % entry_size) != 0)
+		return -11;
+	if (num_entries > GPT_MAX_ENTRIES)
+		num_entries = GPT_MAX_ENTRIES;
+	if (num_entries == 0)
+		return -12;
+
+	blks = (num_entries * entry_size + UFS_BLOCK_SIZE - 1) / UFS_BLOCK_SIZE;
+	rc = ufs_read_blocks(lun, (uint32_t)entry_lba, blks, bounce);
+	if (rc)
+		return rc;
+
+	for (uint32_t i = 0; i < num_entries && *n < cap; i++) {
+		const uint8_t *e = bounce + i * entry_size;
+		char pname[37];
+		uint64_t first, last, blocks;
+
+		if (guid_zero(e))
+			continue;
+		name_from_utf16(pname, sizeof(pname), e + 56, 36);
+		first = rd64(e + 32);
+		last = rd64(e + 40);
+		blocks = (last >= first) ? (last - first + 1) : 0;
+		if (!blocks)
+			continue;
+
+		out[*n].lun = lun;
+		str_copy(out[*n].name, sizeof(out[*n].name), pname);
+		out[*n].first_lba = first;
+		out[*n].last_lba = last;
+		out[*n].size_bytes = blocks * (uint64_t)UFS_BLOCK_SIZE;
+		(*n)++;
+	}
+	return 0;
+}
+
+int gpt_list(struct gpt_part *out, unsigned cap, unsigned *n_out)
+{
+	unsigned n = 0;
+	uint8_t lun;
+
+	if (!out || !cap || !n_out)
+		return -1;
+	*n_out = 0;
+	for (lun = 0; lun < 6; lun++)
+		gpt_list_lun(lun, out, cap, &n);
+	*n_out = n;
+	return n ? 0 : -13;
+}
+
 int gpt_find_slotted(uint8_t lun, const char *base_name, char slot, struct gpt_part *out)
 {
 	char full[37];

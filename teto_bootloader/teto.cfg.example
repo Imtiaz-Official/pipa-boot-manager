@@ -6,15 +6,14 @@ entry android
 
 entry arch
   title Arch Linux
-  kernel /teto/arch/Image
-  initrd /teto/arch/initramfs.img
-  dtb    /teto/arch/dtb
-  cmdline noquiet loglevel=2 console=tty0 earlycon=tty0 keep_bootcon 
-  root=PARTLABEL=userdata fbcon=rotate:1 fbcon=font:ter-216n rw
+  kernel LABEL=arch_rootfs:/boot/Image
+  initrd LABEL=arch_rootfs:/boot/initramfs.img
+  dtb    LABEL=arch_rootfs:/boot/dtbs/qcom/sm8250-xiaomi-pipa.dtb
+  cmdline noquiet loglevel=2 console=tty0 earlycon=tty0 keep_bootcon root=PARTLABEL=userdata fbcon=rotate:1 fbcon=font:ter-216n rw
 
-entry arch-debug
-  title Arch debug
-  kernel /teto/arch-debug/Image
-  initrd /teto/arch-debug/initramfs.img
-  dtb    /teto/arch-debug/dtb
-  cmdline noquiet loglevel=7 console=tty0 earlycon=tty0 keep_bootcon root=PARTLABEL=userdata fbcon=rotate:1 fbcon=font:ter-216n rw
+entry arch-cust
+  title Arch from cust
+  kernel PARTLABEL=cust:/teto/arch/Image
+  initrd PARTLABEL=cust:/teto/arch/initramfs.img
+  dtb    PARTLABEL=cust:/teto/arch/dtb
+  cmdline noquiet loglevel=2 console=tty0 earlycon=tty0 keep_bootcon root=PARTLABEL=userdata fbcon=rotate:1 fbcon=font:ter-216n rw

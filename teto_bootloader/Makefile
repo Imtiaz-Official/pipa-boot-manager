@@ -27,16 +27,16 @@ LIBUFDT_SRCS = libufdt/ufdt_overlay.c libufdt/ufdt_convert.c libufdt/ufdt_node.c
                libufdt/ufdt_sysdeps_boot.c libufdt/ufdt_qsort.c
 
 SRCS = start.S main.c font.c font_ter232n.c teto_img.c keys.c ufs.c gpt.c \
-       blk.c f2fs.c ext4.c fs.c android_boot.c linux_boot.c boot_state.c \
-       minilibc.c boot_cfg.c $(LIBFDT_SRCS) $(LIBUFDT_SRCS)
+       blk.c f2fs.c ext4.c fat32.c fs.c vol.c android_boot.c linux_boot.c \
+       boot_state.c minilibc.c boot_cfg.c $(LIBFDT_SRCS) $(LIBUFDT_SRCS)
 
 teto_img.h teto_img.c: teto.webp gen_teto.py
 	python3 gen_teto.py teto.webp
 
 teto_bootloader.elf: $(SRCS) \
 		font_ter232n.h teto_img.h keys.h ufs.h gpt.h blk.h f2fs.h ext4.h \
-		fs.h android_boot.h linux_boot.h boot_state.h minilibc.h boot_cfg.h \
-		pipa.h libfdt/libfdt.h libfdt/libfdt_env.h \
+		fat32.h fs.h vol.h android_boot.h linux_boot.h boot_state.h minilibc.h \
+		boot_cfg.h pipa.h libfdt/libfdt.h libfdt/libfdt_env.h \
 		libufdt/include/ufdt_overlay.h linker.ld
 	$(CC) $(CFLAGS) $(LDFLAGS) $(SRCS) -o $@
 

@@ -51,38 +51,79 @@ static unsigned parse_uint(const char *s)
 	return v;
 }
 
-static void set_defaults_linux(struct boot_entry *e)
+static int starts_with(const char *s, const char *pfx)
 {
-	if (!e->kernel[0])
-		copy_str(e->kernel, sizeof(e->kernel), "/teto/arch/Image");
-	if (!e->initrd[0])
-		copy_str(e->initrd, sizeof(e->initrd), "/teto/arch/initramfs.img");
-	if (!e->dtb[0])
-		copy_str(e->dtb, sizeof(e->dtb), "/teto/arch/dtb");
-	if (!e->cmdline[0])
-		copy_str(e->cmdline, sizeof(e->cmdline),
-			 "noquiet loglevel=2 console=tty0 earlycon=tty0 keep_bootcon root=PARTLABEL=userdata fbcon=rotate:1 fbcon=font:ter-216n rw");
+	while (*pfx) {
+		if (*s++ != *pfx++)
+			return 0;
+	}
+	return 1;
 }
 
-void boot_cfg_fallback(struct boot_cfg *cfg, int have_linux)
+int boot_split_spec(const char *in,
+		    char *part, unsigned part_cap,
+		    char *path, unsigned path_cap)
+{
+	const char *colon = 0;
+	const char *p;
+	unsigned n, i;
+
+	if (part_cap)
+		part[0] = 0;
+	if (path_cap)
+		path[0] = 0;
+	if (!in)
+		return -1;
+	if (!starts_with(in, "LABEL=") && !starts_with(in, "PARTLABEL="))
+		return -1;
+	for (p = in; *p; p++) {
+		if (*p == ':') {
+			colon = p;
+			break;
+		}
+	}
+	if (!colon || colon == in || !colon[1])
+		return -1;
+
+	n = (unsigned)(colon - in);
+	if (n + 1 > part_cap)
+		n = part_cap ? part_cap - 1 : 0;
+	for (i = 0; i < n; i++)
+		part[i] = in[i];
+	if (part_cap)
+		part[n] = 0;
+
+	copy_str(path, path_cap, colon + 1);
+	if (path[0] && path[0] != '/') {
+		char tmp[BOOT_PATH_MAX];
+
+		copy_str(tmp, sizeof(tmp), path);
+		if (path_cap > 1) {
+			path[0] = '/';
+			copy_str(path + 1, path_cap - 1, tmp);
+		}
+	}
+	return (part[0] && path[0]) ? 0 : -1;
+}
+
+static int spec_ok(const char *s)
+{
+	char part[BOOT_PART_MAX];
+	char path[BOOT_PATH_MAX];
+
+	return boot_split_spec(s, part, sizeof(part), path, sizeof(path)) == 0;
+}
+
+void boot_cfg_fallback(struct boot_cfg *cfg)
 {
 	memset(cfg, 0, sizeof(*cfg));
-	copy_str(cfg->default_id, sizeof(cfg->default_id),
-		 have_linux ? "linux" : "android");
+	copy_str(cfg->default_id, sizeof(cfg->default_id), "android");
 	cfg->timeout_s = 0;
 
 	copy_str(cfg->e[0].id, sizeof(cfg->e[0].id), "android");
 	copy_str(cfg->e[0].title, sizeof(cfg->e[0].title), "Android");
 	cfg->e[0].type = BOOT_ANDROID;
 	cfg->n = 1;
-
-	if (have_linux) {
-		copy_str(cfg->e[1].id, sizeof(cfg->e[1].id), "linux");
-		copy_str(cfg->e[1].title, sizeof(cfg->e[1].title), "Arch Linux");
-		cfg->e[1].type = BOOT_LINUX;
-		set_defaults_linux(&cfg->e[1]);
-		cfg->n = 2;
-	}
 }
 
 int boot_cfg_parse(struct boot_cfg *cfg, const char *text, unsigned len)
@@ -159,8 +200,24 @@ int boot_cfg_parse(struct boot_cfg *cfg, const char *text, unsigned len)
 	}
 
 	for (i = 0; i < cfg->n; i++) {
-		if (cfg->e[i].type == BOOT_LINUX)
-			set_defaults_linux(&cfg->e[i]);
+		if (cfg->e[i].type != BOOT_LINUX)
+			continue;
+		if (!spec_ok(cfg->e[i].kernel) || !spec_ok(cfg->e[i].initrd) ||
+		    !spec_ok(cfg->e[i].dtb))
+			return -3;
 	}
 	return cfg->n ? 0 : -1;
+}
+
+void boot_cfg_apply_defaults(struct boot_cfg *cfg)
+{
+	unsigned i;
+
+	if (!cfg)
+		return;
+	for (i = 0; i < cfg->n; i++) {
+		if (cfg->e[i].type == BOOT_LINUX && !cfg->e[i].cmdline[0])
+			copy_str(cfg->e[i].cmdline, sizeof(cfg->e[i].cmdline),
+				 "noquiet loglevel=2 console=tty0 earlycon=tty0 keep_bootcon root=PARTLABEL=userdata fbcon=rotate:1 fbcon=font:ter-216n rw");
+	}
 }

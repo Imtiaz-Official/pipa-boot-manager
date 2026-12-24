@@ -57,9 +57,9 @@ entry android
 
 entry $KERNEL_ID
   title Arch Linux
-  kernel /teto/$KERNEL_ID/Image
-  initrd /teto/$KERNEL_ID/initramfs.img
-  dtb    /teto/$KERNEL_ID/dtb
+  kernel PARTLABEL=cust:/teto/$KERNEL_ID/Image
+  initrd PARTLABEL=cust:/teto/$KERNEL_ID/initramfs.img
+  dtb    PARTLABEL=cust:/teto/$KERNEL_ID/dtb
   cmdline $CMDLINE
 EOF
 fi

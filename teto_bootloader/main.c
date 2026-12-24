@@ -10,6 +10,7 @@
 #include "pipa.h"
 #include "teto_img.h"
 #include "ufs.h"
+#include "vol.h"
 
 extern int mmu_init(void);
 
@@ -46,11 +47,10 @@ extern int mmu_init(void);
 #define CREDIT_Y    2764
 
 static struct android_boot_parts aboot;
-static struct blkdev cust_blk;
-static struct fs cust_fs;
+static struct vol cfg_vol;
 static struct boot_cfg cfg;
 static int ufs_ok;
-static int cust_ok;
+static int linux_ok;
 static int android_ok;
 
 void exc_report(uint64_t esr, uint64_t far, uint64_t elr)
@@ -81,7 +81,7 @@ static int entry_ready(const struct boot_entry *e)
 	if (e->type == BOOT_ANDROID)
 		return android_ok;
 	if (e->type == BOOT_LINUX)
-		return cust_ok;
+		return linux_ok;
 	return 0;
 }
 
@@ -97,7 +97,7 @@ static void draw_card(int idx, int selected)
 	if (e->type == BOOT_ANDROID)
 		sub = android_ok ? "LineageOS  |  slot A" : "boot_a not found";
 	else
-		sub = cust_ok ? e->kernel : "cust unavailable";
+		sub = linux_ok ? e->kernel : "linux files unavailable";
 
 	fb_fill_rect(CARD_X, y, CARD_W, CARD_H, bg);
 	if (selected) {
@@ -119,10 +119,10 @@ static void draw_status_idle(void)
 	fb_fill_rect(0, STATUS_Y - 10, FB_WIDTH, 160, COL_BG);
 	if (!ufs_ok)
 		msg = "Xiaomi Pad 6 (pipa)  |  UFS init failed";
-	else if (cust_ok && android_ok)
-		msg = "Xiaomi Pad 6 (pipa)  |  UFS OK  |  cust OK";
+	else if (linux_ok && android_ok)
+		msg = "Xiaomi Pad 6 (pipa)  |  UFS OK  |  linux OK";
 	else if (android_ok)
-		msg = "Xiaomi Pad 6 (pipa)  |  UFS OK  |  no cust";
+		msg = "Xiaomi Pad 6 (pipa)  |  UFS OK  |  no teto.cfg";
 	else
 		msg = "Xiaomi Pad 6 (pipa)  |  UFS OK";
 
@@ -151,7 +151,7 @@ static void draw_ui(int selected)
 	draw_centered(FOOTER_Y, 1,
 		      "VOL+/VOL-  Select    PWR  Boot    Hold PWR 1.5s  Fastboot",
 		      COL_MUTED, COL_BG);
-	draw_centered(VERSION_Y, 1, "v0.1.1", COL_SUB_DIM, COL_BG);
+	draw_centered(VERSION_Y, 1, "v0.2.0", COL_SUB_DIM, COL_BG);
 	draw_centered(CREDIT_Y, 1,
 		      "~domin746826   github.com/domin746826/pipa_utils",
 		      COL_SUB_DIM, COL_BG);
@@ -198,9 +198,9 @@ static void boot_selected(int selected)
 		return;
 	}
 
-	if (!cust_ok) {
+	if (!linux_ok) {
 		fb_print_set_color(COL_ERR, COL_BG);
-		fb_printf("Linux boot failed: cust not mounted\n");
+		fb_printf("Linux boot failed: no boot volume\n");
 		return;
 	}
 	if (!entry_ready(e)) {
@@ -208,7 +208,7 @@ static void boot_selected(int selected)
 		fb_printf("entry not ready\n");
 		return;
 	}
-	rc = linux_boot_entry(&cust_fs, e);
+	rc = linux_boot_entry(e);
 	fb_print_set_color(COL_ERR, COL_BG);
 	fb_printf("Linux boot failed (rc=%d)\n", rc);
 }
@@ -349,19 +349,62 @@ static void menu_loop(int initial_sel)
 	}
 }
 
-static void load_config(void)
+static char cfg_msg[96];
+
+static void set_cfg_msg(const char *a, const char *b, const char *c)
+{
+	unsigned o = 0, i;
+	const char *parts[3];
+
+	parts[0] = a ? a : "";
+	parts[1] = b ? b : "";
+	parts[2] = c ? c : "";
+	cfg_msg[0] = 0;
+	for (i = 0; i < 3; i++) {
+		const char *p = parts[i];
+
+		while (*p && o + 1 < sizeof(cfg_msg))
+			cfg_msg[o++] = *p++;
+	}
+	cfg_msg[o] = 0;
+}
+
+static int try_config(const char *part, const char *path)
 {
 	static char text[8192] __attribute__((aligned(4096)));
 	uint32_t sz = 0;
+	int rc;
 
-	if (cust_ok &&
-	    fs_read_file(&cust_fs, "/teto/teto.cfg", text, sizeof(text) - 1, &sz) == 0) {
-		text[sz] = 0;
-		if (boot_cfg_parse(&cfg, text, sz) == 0)
-			return;
-		fb_printf("teto.cfg parse failed, using fallback\n");
+	rc = vol_mount(&cfg_vol, part);
+	if (rc)
+		return rc;
+	rc = vol_read_file(&cfg_vol, path, text, sizeof(text) - 1, &sz);
+	if (rc)
+		return rc;
+	text[sz] = 0;
+	if (boot_cfg_parse(&cfg, text, sz) != 0) {
+		set_cfg_msg("teto.cfg invalid: ", part, path);
+		return -10;
 	}
-	boot_cfg_fallback(&cfg, cust_ok);
+	boot_cfg_apply_defaults(&cfg);
+	linux_ok = 1;
+	set_cfg_msg("config ", part, path);
+	return 0;
+}
+
+static void load_config(void)
+{
+	linux_ok = 0;
+	set_cfg_msg("no teto.cfg", 0, 0);
+
+	if (try_config("LABEL=arch_rootfs", "/boot/teto/teto.cfg") == 0)
+		return;
+	if (try_config("PARTLABEL=cust", "/boot/teto/teto.cfg") == 0)
+		return;
+	if (try_config("PARTLABEL=cust", "/teto/teto.cfg") == 0)
+		return;
+
+	boot_cfg_fallback(&cfg);
 }
 
 void main(uint64_t dtb_addr)
@@ -405,27 +448,19 @@ void main(uint64_t dtb_addr)
 				  sync_rc);
 		}
 
-		{
-			struct gpt_part cust;
-
-			if (gpt_find("cust", &cust) == 0) {
-				blk_from_gpt(&cust_blk, &cust);
-				if (fs_mount(&cust_fs, &cust_blk) == 0)
-					cust_ok = 1;
-			} else {
-				fb_printf("cust partition not found\n");
-			}
-		}
-
 		if (android_boot_probe(&aboot) == 0)
 			android_ok = 1;
 	}
 
 	load_config();
 	draw_ui(default_index());
-	if (ufs_ok) {
-		fb_print_goto(80, LOG_Y);
-		android_print_slot_os_versions();
+	fb_print_goto(80, LOG_Y);
+	if (!linux_ok) {
+		fb_print_set_color(COL_ERR, COL_BG);
+		fb_printf("%s\n", cfg_msg);
+		fb_print_set_color(COL_MUTED, COL_BG);
 	}
+	if (ufs_ok)
+		android_print_slot_os_versions();
 	menu_loop(default_index());
 }

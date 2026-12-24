@@ -1,5 +1,5 @@
 /*
- * Mainline Linux boot from paths on GPT `cust`.
+ * Mainline Linux boot from files on LABEL=/PARTLABEL= volumes.
  *
  * Memory map (usable Bank 0: 0x80000000..0xbbb00000):
  *   selector a0080000..a02b0000 (untouched)
@@ -16,6 +16,7 @@
 #include "fs.h"
 #include "libfdt.h"
 #include "minilibc.h"
+#include "vol.h"
 
 #define LOAD_KERNEL_BASE   0xa4000000ULL
 #define TRAMPOLINE_ADDR    0xa7f00000ULL
@@ -70,18 +71,33 @@ static void cmdline_sanitize(char *cmd, unsigned cap, const uint8_t *src,
 	cmd[o] = 0;
 }
 
-static int load_path(struct fs *fs, const char *path, void *dst,
+static struct vol boot_vol;
+
+static int load_spec(const char *spec, void *dst,
 		     uint32_t cap, uint32_t *sz, const char *tag)
 {
+	char part[BOOT_PART_MAX];
+	char path[BOOT_PATH_MAX];
 	int rc;
 
-	fb_printf("load %-7s ", tag);
-	rc = fs_read_file(fs, path, dst, cap, sz);
+	if (boot_split_spec(spec, part, sizeof(part), path, sizeof(path))) {
+		fb_printf("load %s FAIL need LABEL= or PARTLABEL= (%s)\n",
+			  tag, spec ? spec : "");
+		return -1;
+	}
+	fb_printf("load %-7s %s:%s ", tag, part, path);
+	rc = vol_mount(&boot_vol, part);
+	if (rc) {
+		fb_printf("\nload %s FAIL mount %s rc=%d\n", tag, part, rc);
+		return rc;
+	}
+	fb_printf("[%s] ", fs_kind_name(boot_vol.fs.kind));
+	rc = vol_read_file(&boot_vol, path, dst, cap, sz);
 	if (rc) {
 		fb_printf("\nload %s FAIL rc=%d (%s)\n", tag, rc, path);
 		return rc;
 	}
-	fb_printf(" %u B ok\n", *sz);
+	fb_printf("%u B ok\n", *sz);
 	return 0;
 }
 
@@ -169,7 +185,7 @@ static void patch_memory_mainline(void *dtb, const uint8_t *abl_reg, int abl_len
 	}
 }
 
-int linux_boot_entry(struct fs *fs, const struct boot_entry *entry)
+int linux_boot_entry(const struct boot_entry *entry)
 {
 	static uint8_t cmdbuf[CMDLINE_MAX] __attribute__((aligned(4096)));
 	static char cmdline[CMDLINE_MAX];
@@ -187,16 +203,17 @@ int linux_boot_entry(struct fs *fs, const struct boot_entry *entry)
 	fb_printf("\n>>> BOOT LINUX (%s)\n", entry && entry->id[0] ? entry->id : "?");
 	fb_print_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 
-	if (!fs || !fs->mounted || !entry) {
-		fb_printf("cust not mounted\n");
+	if (!entry) {
+		fb_printf("no linux entry\n");
 		return -1;
 	}
 
 	/* Snapshot ABL /memory before LOAD_DTB_ADDR overwrites g_boot_state.x0_dtb */
 	snapshot_abl_memory(abl_mem_reg, sizeof(abl_mem_reg), &abl_mem_len);
 
-	if (entry->cmdline[0] == '/') {
-		if (load_path(fs, entry->cmdline, cmdbuf, sizeof(cmdbuf) - 1,
+	if (!strncmp(entry->cmdline, "LABEL=", 6) ||
+	    !strncmp(entry->cmdline, "PARTLABEL=", 10)) {
+		if (load_spec(entry->cmdline, cmdbuf, sizeof(cmdbuf) - 1,
 			      &cmd_sz, "cmdline"))
 			return -2;
 		cmdline_sanitize(cmdline, sizeof(cmdline), cmdbuf, cmd_sz);
@@ -211,7 +228,7 @@ int linux_boot_entry(struct fs *fs, const struct boot_entry *entry)
 	}
 	fb_printf("cmdline: %s\n", cmdline);
 
-	if (load_path(fs, entry->dtb, (void *)(uintptr_t)(LOAD_DTB_ADDR + DTB_CAP),
+	if (load_spec(entry->dtb, (void *)(uintptr_t)(LOAD_DTB_ADDR + DTB_CAP),
 		      DTB_CAP, &dtb_sz, "dtb"))
 		return -4;
 	rc = fdt_open_into((void *)(uintptr_t)(LOAD_DTB_ADDR + DTB_CAP), dtb,
@@ -228,15 +245,35 @@ int linux_boot_entry(struct fs *fs, const struct boot_entry *entry)
 	{
 		uint32_t rd_cap = (uint32_t)(LOAD_END_LIMIT - LOAD_RAMDISK_ADDR);
 
-		if (load_path(fs, entry->initrd,
+		if (load_spec(entry->initrd,
 			      (void *)(uintptr_t)LOAD_RAMDISK_ADDR, rd_cap,
 			      &rd_sz, "initrd"))
 			return -7;
 	}
 
-	if (load_path(fs, entry->kernel, kbuf, (uint32_t)KERNEL_MAX_SIZE,
+	if (load_spec(entry->kernel, kbuf, (uint32_t)KERNEL_MAX_SIZE,
 		      &kern_sz, "Image")) {
-		fs_ls(fs, "/teto");
+		char part[BOOT_PART_MAX];
+		char path[BOOT_PATH_MAX];
+		char dir[BOOT_PATH_MAX];
+		unsigned i, last = 0;
+
+		boot_split_spec(entry->kernel, part, sizeof(part),
+				path, sizeof(path));
+		for (i = 0; path[i]; i++) {
+			if (path[i] == '/')
+				last = i;
+		}
+		if (last == 0) {
+			dir[0] = '/';
+			dir[1] = 0;
+		} else {
+			for (i = 0; i < last && i + 1 < sizeof(dir); i++)
+				dir[i] = path[i];
+			dir[i] = 0;
+		}
+		if (vol_mount(&boot_vol, part) == 0)
+			fs_ls(&boot_vol.fs, dir);
 		return -8;
 	}
 	khdr = kbuf;

@@ -1,6 +1,6 @@
 # teto_bootloader
 
-v0.1.1
+v0.2.0
 
 Boot selector for the Xiaomi Pad 6 (`pipa`). ABL loads it like an ARM64 kernel. The menu picks Android or a Linux entry.
 
@@ -10,8 +10,9 @@ Boot selector for the Xiaomi Pad 6 (`pipa`). ABL loads it like an ARM64 kernel. 
 
 - **Slot B** (`boot_b`) — teto. To see the menu: `fastboot flash boot_b teto_bootloader.img` and set the active slot to `_b`.
 - **Slot A** — Android only, or empty. teto always loads `boot_a` / `vendor_boot_a` / `dtbo_a`. BCB does not choose the slot: while teto is running the active slot is `_b`, and `boot_b` holds the selector, not Android.
-- **`cust`** — GPT partition (usually ext4). Holds `/teto/teto.cfg` and kernels, for example `/teto/arch/Image`.
-- **`userdata`** — teto does not mount it. The Linux rootfs is left to the user (typically `/linux` on `userdata`).
+- **Config search** — `LABEL=arch_rootfs` `/boot/teto/teto.cfg`, then GPT `cust` `/boot/teto/teto.cfg`, then `cust` `/teto/teto.cfg`.
+- **Linux files** — each entry names the volume with `LABEL=` or `PARTLABEL=`. teto detects ext4, F2FS, or FAT32 on that volume.
+- **`userdata`** — used as a Linux volume when the config points at it. The rootfs layout is still left to the user.
 
 `super` is unused.
 
@@ -27,16 +28,23 @@ Output: `teto_bootloader.img`.
 
 ## `teto.cfg`
 
-Text file: `/teto/teto.cfg` on `cust`. Example: [teto.cfg.example](teto.cfg.example).
+Search order:
+
+1. filesystem `LABEL=arch_rootfs`, file `/boot/teto/teto.cfg`
+2. GPT `cust`, file `/boot/teto/teto.cfg`
+3. GPT `cust`, file `/teto/teto.cfg`
+
+Example: [teto.cfg.example](teto.cfg.example).
 
 - `default <id>`, `timeout <seconds>` (`0` = wait for Power)
 - `entry <id>` + `title`, `kernel`, `initrd`, `dtb`, `cmdline`
-- `cmdline` is the full kernel command line in the same file
+- `kernel`, `initrd`, and `dtb` each name the volume and path: `LABEL=arch_rootfs:/boot/Image` or `PARTLABEL=cust:/teto/arch/Image`
+- `cmdline` is the full kernel command line in the same file, or a file spec such as `LABEL=arch_rootfs:/boot/cmdline.txt`
 - an `android` entry does not need paths
 
-If `cust` or the config is missing: fallback Android + one Arch entry with default paths `/teto/arch/...` and a built-in cmdline.
+If no valid config is found, the menu shows Android only. Linux does not boot from built-in default paths.
 
-Linux loads an uncompressed `Image` (magic `ARM\x64`). The reader supports ext4 (extents) and F2FS, read-only.
+Linux loads an uncompressed `Image` (magic `ARM\x64`). The reader supports ext4 (extents), F2FS, and FAT32, read-only.
 
 ## Known issues
 
@@ -53,9 +61,9 @@ Linux loads an uncompressed `Image` (magic `ARM\x64`). The reader supports ext4 
 
 ## Device checklist
 
-1. GPT `cust` exists and can be mounted
-2. Directory `/teto` and file `/teto/teto.cfg`
-3. `/teto/arch/Image` is a raw ARM64 Image
+1. A volume with `LABEL=arch_rootfs` or GPT `cust` is readable (ext4, F2FS, or FAT32)
+2. `teto.cfg` is at `/boot/teto/teto.cfg` or `/teto/teto.cfg` as in the search order above
+3. Each Linux `kernel` / `initrd` / `dtb` line names `LABEL=` or `PARTLABEL=` and a raw ARM64 Image
 4. teto on `boot_b`, active slot `_b`
 5. Android on slot A still boots from the menu
 

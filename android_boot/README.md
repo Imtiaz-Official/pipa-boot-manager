@@ -1,8 +1,8 @@
 # Arch Linux: kernels on `cust`, root on `userdata`
 
-v0.1.1
+v0.2.0
 
-teto (slot B) reads `/teto/teto.cfg` and kernels from GPT partition `cust`. The Linux rootfs stays on `userdata` in `/linux`.
+teto (slot B) looks for `teto.cfg` on `LABEL=arch_rootfs` at `/boot/teto/teto.cfg`, then on GPT `cust`. Kernels can stay on that same volume; `flashkernel.sh` still copies them to `cust/teto` for the old layout. The Linux rootfs stays on `userdata` in `/linux`.
 
 ## Mounting root
 
@@ -12,7 +12,7 @@ teto (slot B) reads `/teto/teto.cfg` and kernels from GPT partition `cust`. The 
 
 ## Kernel updates
 
-`/usr/bin/flashkernel.sh` mounts `cust` and copies `/boot/Image`, initramfs, and DTB to `/teto/arch/`. The cmdline goes into `/teto/teto.cfg`, which is created on first run if it does not exist yet. It does **not** flash `boot_a` or `boot_b`.
+`/usr/bin/flashkernel.sh` mounts `cust` and copies `/boot/Image`, initramfs, and DTB to `/teto/arch/`. The cmdline goes into `/teto/teto.cfg`, which is created on first run if it does not exist yet. Kernel lines in that file use `PARTLABEL=cust:/teto/...`. It does **not** flash `boot_a` or `boot_b`.
 
 `boot_b` stays teto. `boot_a` stays Android.
 
