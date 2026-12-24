@@ -10,6 +10,9 @@ int keys_read(int *power, int *vol_down, int *vol_up);
 /* Write bootloader cookie to PMIC PON spare and reset via PSCI. */
 void keys_reboot_bootloader(void);
 
+/* Cold reset via PSCI; ABL boots the active slot again. */
+void keys_reboot(void);
+
 /* ARM generic counter helpers for button hold timing. */
 uint64_t keys_ticks(void);
 uint64_t keys_tick_hz(void);

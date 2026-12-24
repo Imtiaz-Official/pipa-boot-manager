@@ -163,6 +163,12 @@ void keys_reboot_bootloader(void)
 	psci_system_reset();
 }
 
+void keys_reboot(void)
+{
+	asm volatile("dsb sy" ::: "memory");
+	psci_system_reset();
+}
+
 uint64_t keys_ticks(void)
 {
 	uint64_t v;

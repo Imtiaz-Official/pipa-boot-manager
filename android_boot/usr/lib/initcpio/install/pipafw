@@ -1,7 +1,7 @@
 #!/bin/bash
 
 build() {
-    # Dodaj całą strukturę katalogów firmware
+    # Add the whole firmware directory tree
     add_dir "/usr/lib/firmware"
     
     # Qualcomm SM8250 (Xiaomi Pad 6)
@@ -28,10 +28,10 @@ build() {
     add_file "/usr/lib/firmware/regulatory.db"
     add_file "/usr/lib/firmware/regulatory.db.p7s"
     
-    # Nuvolta (ładowanie?)
+    # Nuvolta (wireless charging)
     add_file "/usr/lib/firmware/nuvolta/rx1665.bin"
     
-    # Ekran i czujniki
+    # Display and sensors
     add_file "/usr/lib/firmware/awinic/aw88230_2113_pipa.bin"
     add_file "/usr/lib/firmware/novatek/nt36532_csot.bin"
     add_file "/usr/lib/firmware/novatek/nt36532_tianma.bin"
@@ -107,7 +107,7 @@ build() {
 
 help() {
     cat <<HELPEOF
-    Dodaje firmware specyficzne dla Xiaomi Pad 6 (SM8250) do initramfs.
-    Wymagane pliki: qcom, ath11k, novatek, awinic.
+    Adds Xiaomi Pad 6 (SM8250) firmware to the initramfs.
+    Required files: qcom, ath11k, novatek, awinic.
 HELPEOF
 }

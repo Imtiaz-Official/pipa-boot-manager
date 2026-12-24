@@ -176,6 +176,22 @@ static void boot_selected(int selected)
 			fb_printf("Android boot failed: slot A not found\n");
 			return;
 		}
+		{
+			int sync_rc = android_sync_boot_os_from_slot_a();
+
+			if (sync_rc == 1) {
+				fb_print_set_color(COL_WARN, COL_BG);
+				fb_printf("boot_b header updated, rebooting\n");
+				keys_reboot();
+				for (;;)
+					asm volatile("wfe");
+			}
+			if (sync_rc != 0) {
+				fb_print_set_color(COL_ERR, COL_BG);
+				fb_printf("Android blocked: boot_b os_version != boot_a\n");
+				return;
+			}
+		}
 		rc = android_boot_go(ANDROID_SLOT);
 		fb_print_set_color(COL_ERR, COL_BG);
 		fb_printf("Android boot failed (rc=%d)\n", rc);
@@ -365,7 +381,30 @@ void main(uint64_t dtb_addr)
 	}
 
 	if (ufs_init() == 0) {
+		int sync_rc;
+
 		ufs_ok = 1;
+		fb_print_goto(64, 64);
+		fb_print_set_color(COL_TEXT_HI, COL_BG);
+		android_print_slot_os_versions();
+		sync_rc = android_sync_boot_os_from_slot_a();
+		if (sync_rc == 1) {
+			uint64_t hz = keys_tick_hz();
+			uint64_t t0 = keys_ticks();
+
+			fb_print_set_color(COL_WARN, COL_BG);
+			fb_printf("rebooting so ABL reloads boot_b header\n");
+			while (keys_ticks() - t0 < hz * 2)
+				;
+			keys_reboot();
+			for (;;)
+				asm volatile("wfe");
+		} else if (sync_rc < 0) {
+			fb_print_set_color(COL_ERR, COL_BG);
+			fb_printf("os sync failed (%d), Android may not decrypt\n",
+				  sync_rc);
+		}
+
 		{
 			struct gpt_part cust;
 
@@ -384,5 +423,9 @@ void main(uint64_t dtb_addr)
 
 	load_config();
 	draw_ui(default_index());
+	if (ufs_ok) {
+		fb_print_goto(80, LOG_Y);
+		android_print_slot_os_versions();
+	}
 	menu_loop(default_index());
 }

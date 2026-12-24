@@ -46,7 +46,7 @@ SECTIONS
 
 	/* Stack in DRAM above the Image; not part of image_size. */
 	. = ALIGN(16);
-	. += 0x100000; /* ufdt/libfdt overlay potrzebuje >>64KB */
+	. += 0x100000; /* ufdt/libfdt overlay needs >>64KB */
 	__stack_top = .;
 	_end = .;
 

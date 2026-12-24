@@ -117,7 +117,7 @@ static const int cell_h = FONT_H;
 
 static void fb_scroll(int rows, uint32_t bg)
 {
-	/* 64 b naraz: FB_STRIDE * rows i całość są parzyste (1800 px) */
+	/* 64 bits at a time: FB_STRIDE * rows and the whole buffer are even (1800 px) */
 	volatile uint64_t *fb = (volatile uint64_t *)FB_ADDR;
 	unsigned shift = (unsigned)rows * FB_STRIDE / 2;
 	unsigned total = (unsigned)FB_HEIGHT * FB_STRIDE / 2;

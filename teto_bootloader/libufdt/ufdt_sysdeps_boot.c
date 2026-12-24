@@ -46,7 +46,7 @@ void dto_free(void *ptr)
 
 int dto_print(const char *fmt, ...)
 {
-	/* ufdt ERROR/DEBUG — bez pełnego vprintf; pokaż marker + fmt. */
+	/* ufdt ERROR/DEBUG: no full vprintf, print a marker plus fmt. */
 	(void)fmt;
 	fb_printf("ufdt: %s", fmt ? fmt : "?");
 	return 0;

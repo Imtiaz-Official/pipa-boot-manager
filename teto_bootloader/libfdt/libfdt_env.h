@@ -1,4 +1,4 @@
-/* Freestanding env for libfdt inside boot_selector (no libc). */
+/* Freestanding env for libfdt inside teto_bootloader (no libc). */
 #ifndef LIBFDT_ENV_H
 #define LIBFDT_ENV_H
 

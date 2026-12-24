@@ -1,10 +1,10 @@
 /*
- * UFS reads via ABL's existing transfer list (SM8250 / pipa).
+ * UFS I/O via ABL's existing transfer list (SM8250 / pipa).
  *
  * Do NOT: UTRLRSR=0, rewrite UTRLBA, HCE toggle, PHY/regulators.
  *
- * Jedna komenda READ(10) czyta do UFS_MAX_BLOCKS bloków (1 MiB) prosto do
- * bufora docelowego — PRDT ma do 4 wpisów po 256 KiB (limit pola DBC).
+ * One READ(10) or WRITE(10) moves up to UFS_MAX_BLOCKS (1 MiB) straight
+ * to or from the buffer. The PRDT has up to 4 entries of 256 KiB (DBC limit).
  */
 #include "ufs.h"
 
@@ -22,14 +22,22 @@
 #define HCE_ENABLE         0x1
 #define UTRLRSR_RUN        0x1
 
-#define UPIU_CMD        0x01
-#define UPIU_FLAGS_READ 0x40
-#define SCSI_READ10     0x28
-#define UTRD_SIZE       32u
+#define UPIU_CMD         0x01
+#define UPIU_FLAGS_WRITE 0x20
+#define UPIU_FLAGS_READ  0x40
+#define SCSI_READ10      0x28
+#define SCSI_WRITE10     0x2a
+#define SCSI_SYNC_CACHE  0x35
+#define SCSI_WRITE_FUA   0x08 /* WRITE(10) CDB byte1: Force Unit Access */
+#define UTRD_DIR_NONE    0x11 /* INT + NO_DATA + UFS cmd */
+#define UTRD_DIR_WRITE   0x13 /* INT + HOST_TO_DEVICE + UFS cmd */
+#define UTRD_DIR_READ    0x15 /* INT + DEVICE_TO_HOST + UFS cmd */
+#define UTRD_SIZE        32u
+#define UPIU_RSP_OFF     512u
 
 #define UCD_PRDT_OFF    1024u
 #define PRD_ENTRY_SIZE  16u
-#define PRD_MAX_BYTES   0x40000u /* 256 KiB — max dla pojedynczego wpisu PRDT */
+#define PRD_MAX_BYTES   0x40000u /* 256 KiB, max for one PRDT entry */
 #define PRD_MAX_ENTRIES ((UFS_MAX_BLOCKS * UFS_BLOCK_SIZE) / PRD_MAX_BYTES)
 
 extern int probe_load32(uintptr_t addr, uint32_t *out);
@@ -120,7 +128,7 @@ int ufs_init(void)
 	if (!utrl_pa || utrl_pa < 0x80000000ULL)
 		return -4;
 
-	/* ostatni wolny slot listy transferów ABL */
+	/* last free slot in ABL's transfer list */
 	slot = (int)nutrs;
 	while (slot > 0) {
 		slot--;
@@ -136,7 +144,8 @@ int ufs_init(void)
 	return 0;
 }
 
-int ufs_read_blocks(uint8_t lun, uint32_t lba, uint32_t nblk, void *buf)
+static int ufs_rw_blocks(uint8_t lun, uint32_t lba, uint32_t nblk, void *buf,
+			 int write)
 {
 	uint8_t *cmd = ufs_ucd;
 	uint8_t *prd = ufs_ucd + UCD_PRDT_OFF;
@@ -165,16 +174,18 @@ int ufs_read_blocks(uint8_t lun, uint32_t lba, uint32_t nblk, void *buf)
 
 	/* Command UPIU */
 	cmd[0] = UPIU_CMD;
-	cmd[1] = UPIU_FLAGS_READ;
+	cmd[1] = write ? UPIU_FLAGS_WRITE : UPIU_FLAGS_READ;
 	cmd[2] = lun;
 	cmd[3] = (uint8_t)slot;
 	cmd[4] = 0;
 	be32_store(cmd + 12, bytes);
-	cmd[16] = SCSI_READ10;
+	cmd[16] = write ? SCSI_WRITE10 : SCSI_READ10;
+	if (write)
+		cmd[17] = SCSI_WRITE_FUA;
 	be32_store(cmd + 18, lba);
 	be16_store(cmd + 23, (uint16_t)nblk);
 
-	/* PRDT: kolejne kawałki <= 256 KiB */
+	/* PRDT: consecutive chunks of at most 256 KiB */
 	left = bytes;
 	for (i = 0; i < nprd; i++) {
 		uint32_t sz = left > PRD_MAX_BYTES ? PRD_MAX_BYTES : left;
@@ -185,10 +196,10 @@ int ufs_read_blocks(uint8_t lun, uint32_t lba, uint32_t nblk, void *buf)
 		left -= sz;
 	}
 
-	/* UTRD: DW0 = SCSI cmd, DEV->HOST, interrupt; DW2 OCS = invalid */
+	/* UTRD: DW0 = SCSI cmd + DMA direction; DW2 OCS = invalid */
 	for (i = 0; i < sizeof(words); i++)
 		h[i] = 0;
-	h[3] = 0x15;
+	h[3] = write ? UTRD_DIR_WRITE : UTRD_DIR_READ;
 	h[8] = 0x0f;
 	words[4] = (uint32_t)ucd_pa;
 	words[5] = (uint32_t)(ucd_pa >> 32);
@@ -206,7 +217,7 @@ int ufs_read_blocks(uint8_t lun, uint32_t lba, uint32_t nblk, void *buf)
 		return -4;
 
 	t0 = ticks();
-	lim = tick_hz() * 5;
+	lim = tick_hz() * (write ? 10 : 5);
 	done = 0;
 	while (ticks() - t0 < lim) {
 		if (rd(REG_UTRLDBR, &dbr))
@@ -227,5 +238,88 @@ int ufs_read_blocks(uint8_t lun, uint32_t lba, uint32_t nblk, void *buf)
 		return -5;
 	if (ocs != 0)
 		return -6;
+	/* Response UPIU: status at +7; GOOD = 0. OCS OK is not enough. */
+	if (ufs_ucd[UPIU_RSP_OFF + 7] != 0)
+		return -8;
+	return 0;
+}
+
+int ufs_read_blocks(uint8_t lun, uint32_t lba, uint32_t nblk, void *buf)
+{
+	return ufs_rw_blocks(lun, lba, nblk, buf, 0);
+}
+
+int ufs_write_blocks(uint8_t lun, uint32_t lba, uint32_t nblk, const void *buf)
+{
+	return ufs_rw_blocks(lun, lba, nblk, (void *)buf, 1);
+}
+
+int ufs_sync_cache(uint8_t lun)
+{
+	uint8_t *cmd = ufs_ucd;
+	uintptr_t ucd_pa = (uintptr_t)ufs_ucd;
+	uintptr_t slot_pa;
+	uint32_t dbr = 0, tmp = 0, words[8];
+	uint8_t *h = (uint8_t *)words;
+	uint64_t t0, lim;
+	unsigned i;
+	int done;
+	uint8_t ocs = 0x0f;
+
+	if (!ready || slot < 0 || !utrl_pa)
+		return -1;
+
+	for (i = 0; i < sizeof(ufs_ucd); i++)
+		ufs_ucd[i] = 0;
+
+	cmd[0] = UPIU_CMD;
+	cmd[1] = 0; /* no data */
+	cmd[2] = lun;
+	cmd[3] = (uint8_t)slot;
+	cmd[16] = SCSI_SYNC_CACHE;
+
+	for (i = 0; i < sizeof(words); i++)
+		h[i] = 0;
+	h[3] = UTRD_DIR_NONE;
+	h[8] = 0x0f;
+	words[4] = (uint32_t)ucd_pa;
+	words[5] = (uint32_t)(ucd_pa >> 32);
+	words[6] = 128u | (128u << 16);
+	words[7] = 0; /* no PRDT */
+
+	slot_pa = (uintptr_t)(utrl_pa + (uint64_t)slot * UTRD_SIZE);
+	for (i = 0; i < 8; i++) {
+		if (probe_store32(slot_pa + i * 4, words[i]))
+			return -3;
+	}
+
+	asm volatile("dsb sy" ::: "memory");
+	if (wr(REG_UTRLDBR, 1u << (unsigned)slot))
+		return -4;
+
+	t0 = ticks();
+	lim = tick_hz() * 10;
+	done = 0;
+	while (ticks() - t0 < lim) {
+		if (rd(REG_UTRLDBR, &dbr))
+			break;
+		if (probe_load32(slot_pa + 8, &tmp))
+			break;
+		ocs = (uint8_t)(tmp & 0x0f);
+		if (((dbr >> (unsigned)slot) & 1u) == 0 || ocs != 0x0f) {
+			done = 1;
+			break;
+		}
+	}
+	asm volatile("dsb sy" ::: "memory");
+	if (probe_load32(slot_pa + 8, &tmp) == 0)
+		ocs = (uint8_t)(tmp & 0x0f);
+
+	if (!done)
+		return -5;
+	if (ocs != 0)
+		return -6;
+	if (ufs_ucd[UPIU_RSP_OFF + 7] != 0)
+		return -8;
 	return 0;
 }

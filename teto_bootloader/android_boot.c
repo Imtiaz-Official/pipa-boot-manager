@@ -1,8 +1,8 @@
 /*
- * Udawanie ABL: ładuje Androida ze slotu `slot` i skacze do kernela.
+ * Stand in for ABL: load Android from `slot` and jump to its kernel.
  *
- * DTB składane lokalnie: vendor_boot + dtbo (pipa po model/board-id),
- * potem /memory, ddr_device_type, fstab, cmdline — bez dumpa live FDT.
+ * DTB is built locally: vendor_boot + dtbo (pipa, chosen by model/board-id),
+ * then /memory, ddr_device_type, fstab, cmdline. No live FDT dump.
  */
 #include "android_boot.h"
 #include "boot_state.h"
@@ -34,8 +34,8 @@ void ufdt_heap_reset(void);
 #define ARM64_IMAGE_MAGIC 0x644d5241u /* "ARM\x64" @ +56 */
 
 /*
- * Układ pamięci jak w ABL (pipa):
- *   Image a0080000 (tu leży selektor) | scratch a4000000 | tramp a7f00000
+ * Memory map matching ABL on pipa:
+ *   Image a0080000 (teto lives here) | scratch a4000000 | tramp a7f00000
  *   DTB a8000000 | ramdisk acbca000 ...
  */
 #define LOAD_KERNEL_ADDR  0xa0080000ULL
@@ -45,8 +45,8 @@ void ufdt_heap_reset(void);
 #define LOAD_DTB_ADDR     0xa8000000ULL
 #define LOAD_RAMDISK_ADDR 0xacbca000ULL
 #define LOAD_END_LIMIT    0xc0000000ULL
-#define DTB_CAP           (4u * 1024u * 1024u) /* bufor roboczy */
-#define DTB_FINAL_MAX     (2u * 1024u * 1024u) /* arm64 mapuje DTB max 2 MiB */
+#define DTB_CAP           (4u * 1024u * 1024u) /* working buffer */
+#define DTB_FINAL_MAX     (2u * 1024u * 1024u) /* arm64 maps a DTB of at most 2 MiB */
 #define DTB_RAW_MAX       (4u * 1024u * 1024u)
 #define DTBO_MAX          (8u * 1024u * 1024u)
 #define OVL_TMP_MAX       (1u * 1024u * 1024u)
@@ -63,7 +63,7 @@ void ufdt_heap_reset(void);
 #define PIPA_BOARD_ID        52u
 #define PIPA_DDR_TYPE        8u /* LPDDR5 — opp-supported-hw */
 
-/* Stałe ABL dla pipa (panel / oled_wp dokładane osobno po detekcji). */
+/* ABL cmdline extras for pipa (panel / oled_wp added later after detection). */
 static const char pipa_cmdline_extra[] =
 	"androidboot.verifiedbootstate=orange "
 	"androidboot.keymaster=1 "
@@ -105,7 +105,7 @@ static uint32_t page_align(uint32_t n, uint32_t ps)
 }
 
 /*
- * BCB z `misc`:
+ * BCB in `misc`:
  *  - offset 0:    command[32]
  *  - offset 2048: slot_suffix[4] ("_a", "_b") + magic 0x42424100
  */
@@ -157,7 +157,182 @@ int android_boot_probe(struct android_boot_parts *out)
 	return (int)out->missing_required;
 }
 
-/* Czyta fragment partycji prosto na adres docelowy. */
+/*
+ * os_version in the boot.img header:
+ *   v0-v2: offset 44
+ *   v3-v4: offset 16
+ * header_version is always at offset 40.
+ * Field: A[31:25] B[24:18] C[17:11] (Y-2000)[10:4] M[3:0]
+ */
+static int read_boot_os_version(const struct gpt_part *part, uint32_t *hdr_ver,
+				uint32_t *os_ver)
+{
+	uint8_t h[64];
+	uint32_t ver;
+
+	if (!part || !part->size_bytes || !hdr_ver || !os_ver)
+		return -1;
+	if (gpt_read(part, 0, h, sizeof(h)) != 0)
+		return -2;
+	if (memcmp(h, BOOT_MAGIC, 8) != 0)
+		return -3;
+
+	ver = rd32(h + 40);
+	*hdr_ver = ver;
+	if (ver >= 3)
+		*os_ver = rd32(h + 16);
+	else
+		*os_ver = rd32(h + 44);
+	return 0;
+}
+
+static void print_one_slot_os_version(char slot)
+{
+	struct gpt_part boot;
+	uint32_t hdr_ver = 0, os_ver = 0;
+	unsigned a, b, c, y, m;
+	int rc;
+
+	memset(&boot, 0, sizeof(boot));
+	if (gpt_find_lun(LUN_BOOT_FW, slot == 'b' ? "boot_b" : "boot_a", &boot) != 0 &&
+	    gpt_find(slot == 'b' ? "boot_b" : "boot_a", &boot) != 0) {
+		fb_printf("boot_%c: not found\n", slot);
+		return;
+	}
+
+	rc = read_boot_os_version(&boot, &hdr_ver, &os_ver);
+	if (rc) {
+		fb_printf("boot_%c: header read fail rc=%d\n", slot, rc);
+		return;
+	}
+
+	a = (os_ver >> 25) & 0x7fu;
+	b = (os_ver >> 18) & 0x7fu;
+	c = (os_ver >> 11) & 0x7fu;
+	y = ((os_ver >> 4) & 0x7fu) + 2000u;
+	m = os_ver & 0xfu;
+	fb_printf("boot_%c: hdr v%u  os %u.%u.%u  patch %u-%02u  raw 0x%08x\n",
+		  slot, hdr_ver, a, b, c, y, m, os_ver);
+}
+
+void android_print_slot_os_versions(void)
+{
+	fb_print_set_color(FB_COLOR_CYAN, FB_COLOR_BLACK);
+	fb_printf("boot image os_version / patch level\n");
+	fb_print_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
+	print_one_slot_os_version('a');
+	print_one_slot_os_version('b');
+}
+
+static int find_boot_slot(char slot, struct gpt_part *out)
+{
+	const char *name = (slot == 'b') ? "boot_b" : "boot_a";
+
+	memset(out, 0, sizeof(*out));
+	if (gpt_find_lun(LUN_BOOT_FW, name, out) == 0)
+		return 0;
+	return gpt_find(name, out);
+}
+
+static uint32_t os_version_offset(uint32_t hdr_ver)
+{
+	return (hdr_ver >= 3) ? 16u : 44u;
+}
+
+static void store32(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+	p[2] = (uint8_t)(v >> 16);
+	p[3] = (uint8_t)(v >> 24);
+}
+
+/*
+ * Safe self-patch:
+ *  - boot_b only, first 4 KiB page only
+ *  - RMW: the rest of the header stays unchanged
+ *  - read back the whole page; on mismatch, restore the original
+ *  - boot_a is read-only
+ */
+int android_sync_boot_os_from_slot_a(void)
+{
+	static uint8_t page[BOOT_PAGE] __attribute__((aligned(4096)));
+	static uint8_t orig[BOOT_PAGE] __attribute__((aligned(4096)));
+	static uint8_t check[BOOT_PAGE] __attribute__((aligned(4096)));
+	struct gpt_part boot_a, boot_b;
+	uint32_t hdr_a = 0, hdr_b = 0, os_a = 0, os_b = 0;
+	uint32_t off_b;
+	int rc;
+
+	if (find_boot_slot('a', &boot_a) != 0) {
+		fb_printf("os sync: boot_a missing, skip\n");
+		return 0;
+	}
+	if (find_boot_slot('b', &boot_b) != 0) {
+		fb_printf("os sync: boot_b missing\n");
+		return -1;
+	}
+	if (strcmp(boot_b.name, "boot_b") != 0) {
+		fb_printf("os sync: refuse write, part=%s\n", boot_b.name);
+		return -2;
+	}
+
+	rc = read_boot_os_version(&boot_a, &hdr_a, &os_a);
+	if (rc) {
+		fb_printf("os sync: boot_a header rc=%d\n", rc);
+		return -3;
+	}
+	rc = read_boot_os_version(&boot_b, &hdr_b, &os_b);
+	if (rc) {
+		fb_printf("os sync: boot_b header rc=%d\n", rc);
+		return -4;
+	}
+	if (os_a == os_b) {
+		fb_printf("os sync: boot_b already matches boot_a\n");
+		return 0;
+	}
+
+	fb_printf("os sync: boot_b 0x%08x -> boot_a 0x%08x\n", os_b, os_a);
+
+	if (gpt_read(&boot_b, 0, page, BOOT_PAGE) != 0) {
+		fb_printf("os sync: boot_b page read fail\n");
+		return -5;
+	}
+	if (memcmp(page, BOOT_MAGIC, 8) != 0) {
+		fb_printf("os sync: boot_b magic lost\n");
+		return -6;
+	}
+	memcpy(orig, page, BOOT_PAGE);
+
+	off_b = os_version_offset(rd32(page + 40));
+	store32(page + off_b, os_a);
+
+	rc = gpt_write_first_block(&boot_b, page);
+	if (rc) {
+		fb_printf("os sync: write fail rc=%d\n", rc);
+		return -7;
+	}
+
+	if (gpt_read(&boot_b, 0, check, BOOT_PAGE) != 0 ||
+	    memcmp(check, page, BOOT_PAGE) != 0) {
+		fb_printf("os sync: verify fail after flush, read raw 0x%08x\n",
+			  rd32(check + off_b));
+		fb_printf("os sync: restoring\n");
+		if (gpt_write_first_block(&boot_b, orig) != 0 ||
+		    gpt_read(&boot_b, 0, check, BOOT_PAGE) != 0 ||
+		    memcmp(check, orig, BOOT_PAGE) != 0) {
+			fb_printf("os sync: RESTORE FAILED, reflash boot_b\n");
+			return -9;
+		}
+		fb_printf("os sync: restored original boot_b header\n");
+		return -8;
+	}
+
+	fb_printf("os sync: boot_b header updated, rebooting\n");
+	return 1;
+}
+
+/* Read a partition range straight to the destination address. */
 static int load_range(const struct gpt_part *part, uint64_t off, uint64_t dst,
 		      uint32_t len, const char *tag)
 {
@@ -170,7 +345,7 @@ static int load_range(const struct gpt_part *part, uint64_t off, uint64_t dst,
 	return rc;
 }
 
-/* Nagłówek boot/init_boot (v3/v4): kernel_size @8, ramdisk_size @12. */
+/* boot/init_boot header (v3/v4): kernel_size @8, ramdisk_size @12. */
 static int read_boot_hdr(const struct gpt_part *p, uint32_t *kernel_size,
 			 uint32_t *rd_size)
 {
@@ -191,9 +366,9 @@ static uint32_t rd32_be(const uint8_t *p)
 }
 
 /*
- * FDT w dtbo/vendor_boot często NIE jest 8-byte aligned (ovl[9] @ 0x4107c3).
- * libfdt wtedy zwraca FDT_ERR_ALIGNMENT — kopiuj na wyrównany bufor.
- * Czyta header BE bez fdt_check_header (safe na unaligned).
+ * FDTs in dtbo/vendor_boot are often not 8-byte aligned (ovl[9] @ 0x4107c3).
+ * libfdt then returns FDT_ERR_ALIGNMENT, so copy onto an aligned buffer.
+ * Reads the big-endian header without fdt_check_header (safe when unaligned).
  */
 static int fdt_load_aligned(const uint8_t *src, uint32_t src_max,
 			    uint8_t *dst, uint32_t dst_max, uint32_t *out_sz)
@@ -217,8 +392,8 @@ static int fdt_load_aligned(const uint8_t *src, uint32_t src_max,
 }
 
 /*
- * `base_src` może być unaligned w multi-DTB.
- * Wynik z wolnym miejscem → `dst` (DTB_CAP).
+ * `base_src` may be unaligned inside a multi-DTB blob.
+ * The result, with spare room, goes to `dst` (DTB_CAP).
  */
 static int apply_one_overlay(void *dst, const uint8_t *base_src, uint32_t base_max,
 			     const uint8_t *ovl, uint32_t ovl_max)
@@ -242,7 +417,7 @@ static int apply_one_overlay(void *dst, const uint8_t *base_src, uint32_t base_m
 	fb_printf("    apply: base=%uKB ovl=%uKB\n",
 		  base_sz / 1024u, ovl_sz / 1024u);
 
-	/* ufdt na spakowanym PACK_TMP */
+	/* ufdt on the packed PACK_TMP buffer */
 	rc = fdt_pack(packed);
 	if (rc == 0) {
 		ovl_ptr = otmp;
@@ -261,13 +436,13 @@ static int apply_one_overlay(void *dst, const uint8_t *base_src, uint32_t base_m
 			return 0;
 		}
 		fb_printf("    ufdt fail %d\n", rc);
-		/* odtwórz bazę — ovl_ptr/ufdt mogły uszkodzić packed */
+		/* restore the base — ovl_ptr/ufdt may have corrupted packed */
 		rc = fdt_load_aligned(base_src, base_max, packed, PACK_TMP_MAX, &base_sz);
 		if (rc)
 			return -103;
 	}
 
-	/* libfdt: open_into dst, świeża kopia ovl (apply niszczy overlay) */
+	/* libfdt: open_into dst, fresh overlay copy (apply destroys the overlay) */
 	rc = fdt_open_into(packed, dst, (int)DTB_CAP);
 	if (rc) {
 		fb_printf("    libfdt open_into %d\n", rc);
@@ -287,7 +462,7 @@ static int apply_one_overlay(void *dst, const uint8_t *base_src, uint32_t base_m
 	return 0;
 }
 
-/* Policz sklejone DTB — bez fdt_check_header (wpisy bywają unaligned). */
+/* Count concatenated DTBs without fdt_check_header (entries can be unaligned). */
 static unsigned count_base_dtbs(const uint8_t *blob, uint32_t blob_size)
 {
 	uint32_t off = 0;
@@ -332,8 +507,8 @@ static const uint8_t *base_dtb_by_index(const uint8_t *blob, uint32_t blob_size,
 }
 
 /*
- * Usuwa tokeny zaczynające się od `key` (np. "androidboot.fstab_suffix=")
- * i dokleja key+val na końcu — last-wins dla init/fs_mgr.
+ * Drop tokens that start with `key` (for example "androidboot.fstab_suffix=")
+ * and append key+val at the end. Last token wins for init/fs_mgr.
  */
 static void cmdline_force(char *cmd, unsigned cap, const char *key, const char *val)
 {
@@ -395,7 +570,7 @@ static void cmdline_append(char *cmd, unsigned cap, const char *add)
 	memcpy(cmd + n, add, a + 1);
 }
 
-/* Szuka tokenu `key` (=wartość) w cmdline; kopiuje wartość do out. */
+/* Find token `key` (=value) in the cmdline and copy the value to out. */
 static int cmdline_get(const char *cmd, const char *key, char *out, unsigned cap)
 {
 	unsigned klen = strlen(key);
@@ -447,14 +622,14 @@ static int bootargs_has(const char *ba, const char *needle)
 }
 
 /*
- * ABL/XBL wykrywa panel przy continuous splash i dokleja do bootargs FDT
- * (x0). Czytamy to ZANIM nadpiszemy DTB pod Androida.
+ * ABL/XBL detects the panel during continuous splash and appends it to the
+ * FDT bootargs (x0). Read that before overwriting the DTB for Android.
  *
  * CSOT  = m82_42_02_0b  (display_maker 0x42)
  * Tianma = m82_36_02_0a  (display_maker 0x36)
  *
- * oled_wp jest per-egzemplarz — bierzemy z ABL; jak brak, pomijamy
- * (kernel odczyta z panelu).
+ * oled_wp is per device. Take it from ABL; if it is missing, skip it
+ * (the kernel reads it from the panel).
  */
 static void detect_panel_abl(char *dsi, unsigned dsi_cap, char *wp, unsigned wp_cap,
 			     const char **name_out)
@@ -509,7 +684,7 @@ static void detect_panel_abl(char *dsi, unsigned dsi_cap, char *wp, unsigned wp_
 		return;
 	}
 
-	/* ABL nie podał dsi_display0 — zgadnij po substringu w bootargs. */
+	/* ABL did not pass dsi_display0; guess from a bootargs substring. */
 	if (bootargs_has(tmp, "m82_36")) {
 		unsigned n = strlen(PANEL_DSI_TIANMA);
 
@@ -576,7 +751,7 @@ static int name_has_pipa(const char *s)
 	return 0;
 }
 
-/* True jeśli overlay wygląda na pipa (model lub board-id). */
+/* True if the overlay looks like pipa (model or board-id). */
 static int overlay_is_pipa(const uint8_t *ovl, uint32_t ovl_max)
 {
 	uint8_t *otmp = (uint8_t *)(uintptr_t)OVL_TMP_ADDR;
@@ -597,9 +772,9 @@ static int overlay_is_pipa(const uint8_t *ovl, uint32_t ovl_max)
 }
 
 /*
- * ABL kopiuje do wynikowego DTB właściwości z korzenia nakładki (model,
- * compatible, qcom,board-id) — samo fdt_overlay/ufdt ich nie rusza, a kernel
- * zmienia zachowanie sterowników (bus/kgsl/kamera) po compatible.
+ * ABL copies overlay root properties (model, compatible, qcom,board-id) into
+ * the result DTB. fdt_overlay/ufdt leave them alone, and the kernel changes
+ * driver behavior (bus/kgsl/camera) based on compatible.
  */
 static void copy_overlay_root_props(void *dst, const uint8_t *ovl, uint32_t ovl_max)
 {
@@ -625,8 +800,8 @@ static void copy_overlay_root_props(void *dst, const uint8_t *ovl, uint32_t ovl_
 }
 
 /*
- * DTB = baza z vendor_boot + overlay dtbo[pipa].
- * Zwraca użyty dtbo_idx / dtb_idx przez out_*.
+ * DTB = vendor_boot base + dtbo[pipa] overlay.
+ * Returns the chosen dtbo_idx / dtb_idx through out_*.
  */
 static int build_dtb_from_vendor(void *dst, const struct gpt_part *vendor,
 				 uint64_t dtb_off, uint32_t dtb_size,
@@ -715,7 +890,7 @@ static int build_dtb_from_vendor(void *dst, const struct gpt_part *vendor,
 	return -22;
 }
 
-/* pipa 8 GiB — vendor DTB ma /memory reg=0; ABL to uzupełnia. */
+/* pipa 8 GiB. The vendor DTB has /memory reg=0; ABL fills it in. */
 static void patch_memory_pipa(void *dtb)
 {
 	int m = fdt_path_offset(dtb, "/memory");
@@ -743,8 +918,8 @@ static void patch_memory_pipa(void *dtb)
 }
 
 /*
- * Dynamic partitions (super): first-stage nie może montować fizycznego
- * system/vendor z DT — ABL ustawia status=disabled.
+ * Dynamic partitions (super): first-stage init must not mount physical
+ * system/vendor from the DT. ABL sets status=disabled.
  */
 #define FSTAB_PATH "/firmware/android/fstab"
 
@@ -807,7 +982,7 @@ int android_boot_go(char slot)
 	fb_printf("\n>>> BOOT ANDROID slot _%c\n", slot);
 	fb_print_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 
-	/* Zanim nadpiszemy DTB — ABL mógł położyć FDT pod tym samym adresem. */
+	/* Before overwriting the DTB: ABL may have placed its FDT at the same address. */
 	detect_panel_abl(panel_dsi, sizeof(panel_dsi), panel_wp, sizeof(panel_wp),
 			 &panel_name);
 
@@ -827,7 +1002,7 @@ int android_boot_go(char slot)
 	fb_printf("parts: %s + %s + %s\n", boot.name, vendor.name,
 		  init_boot.size_bytes ? init_boot.name : "(no init_boot)");
 
-	/* ---- boot.img: rozmiar kernela ---- */
+	/* ---- boot.img: kernel size ---- */
 	if (read_boot_hdr(&boot, &kernel_size, &boot_rd_size) != 0) {
 		fb_printf("bad boot magic\n");
 		return -5;
@@ -837,7 +1012,7 @@ int android_boot_go(char slot)
 		return -6;
 	}
 
-	/* ---- generic ramdisk: init_boot (A13+), inaczej boot ---- */
+	/* ---- generic ramdisk: init_boot (A13+), otherwise boot ---- */
 	if (read_boot_hdr(&init_boot, &init_ksz, &init_rd_size) == 0 && init_rd_size) {
 		gen_src = &init_boot;
 		gen_off = BOOT_PAGE + page_align(init_ksz, BOOT_PAGE);
@@ -848,7 +1023,7 @@ int android_boot_go(char slot)
 		gen_size = boot_rd_size;
 	}
 
-	/* ---- vendor_boot (v3/v4): nagłówek, vendor ramdisk, bootconfig ---- */
+	/* ---- vendor_boot (v3/v4): header, vendor ramdisk, bootconfig ---- */
 	if (gpt_read(&vendor, 0, vhdr, sizeof(vhdr)) != 0 ||
 	    memcmp(vhdr, VNDR_MAGIC, 8) != 0) {
 		fb_printf("bad vendor_boot magic\n");
@@ -886,7 +1061,7 @@ int android_boot_go(char slot)
 		return -21;
 	}
 
-	/* ---- ramdisk: vendor | generic | bootconfig (jak ABL) ---- */
+	/* ---- ramdisk: vendor | generic | bootconfig (same order as ABL) ---- */
 	rd_pos = LOAD_RAMDISK_ADDR;
 	if (vrd_size) {
 		if (load_range(&vendor, (uint64_t)vhdr_pages * vpage, rd_pos,
@@ -906,7 +1081,7 @@ int android_boot_go(char slot)
 	}
 	total_rd = (uint32_t)(rd_pos - LOAD_RAMDISK_ADDR);
 
-	/* ---- DTB: vendor_boot + dtbo[pipa] + łatki ABL ---- */
+	/* ---- DTB: vendor_boot + dtbo[pipa] + ABL patches ---- */
 	{
 		struct gpt_part dtbo;
 		uint32_t dtbo_idx = 0, dtb_idx = 0;
@@ -937,7 +1112,7 @@ int android_boot_go(char slot)
 			return -13;
 		}
 
-		/* cmdline = bootargs z DTB + vendor_boot cmdline + pipa/ABL extras */
+		/* cmdline = DTB bootargs + vendor_boot cmdline + pipa/ABL extras */
 		cmdline[0] = 0;
 		ba = (const char *)fdt_getprop(dtb, chosen, "bootargs", &blen);
 		if (ba && blen > 1) {
@@ -954,7 +1129,7 @@ int android_boot_go(char slot)
 			      suf);
 		cmdline_force(cmdline, sizeof(cmdline), "androidboot.fstab_suffix=",
 			      "default");
-		/* dtbo_idx / dtb_idx jako tekst */
+		/* dtbo_idx / dtb_idx as text */
 		idxbuf[0] = 0;
 		{
 			unsigned v = dtbo_idx, p = 0, q;
@@ -1015,7 +1190,7 @@ int android_boot_go(char slot)
 		  (unsigned long)LOAD_DTB_ADDR, (unsigned long)LOAD_RAMDISK_ADDR,
 		  (unsigned long)(LOAD_RAMDISK_ADDR + total_rd));
 
-	/* ---- kernel: scratch -> 0xa0080000 przez trampolinę (jak ABL) ---- */
+	/* ---- kernel: scratch -> 0xa0080000 via trampoline (same as ABL) ---- */
 	if (KERNEL_SCRATCH + kernel_size > TRAMPOLINE_ADDR) {
 		fb_printf("kernel too big for scratch\n");
 		return -19;

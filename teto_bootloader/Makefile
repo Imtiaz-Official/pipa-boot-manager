@@ -65,8 +65,6 @@ teto_bootloader.img: teto_bootloader.Image.gz-dtb
 		--second_offset 0x00000000 \
 		--tags_offset 0x00000100 \
 		--header_version 0 \
-		--os_version 16.0.0 \
-		--os_patch_level 2025-11 \
 		--pagesize 4096 \
 		-o $@
 	@echo "built $@"

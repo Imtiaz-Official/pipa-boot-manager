@@ -60,6 +60,8 @@ teto_bootloader/teto_bootloader.bin
 teto_bootloader/teto_bootloader.bin.gz
 teto_bootloader/teto_bootloader.Image.gz-dtb
 teto_bootloader/teto_bootloader.img
+teto_bootloader/teto_bootloader-*.img
 teto_bootloader/teto_img.c
 teto_bootloader/teto_img.h
 teto_bootloader/out/
+/out/

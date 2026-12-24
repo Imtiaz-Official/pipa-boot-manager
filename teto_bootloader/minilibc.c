@@ -2,11 +2,11 @@
 #include <stdint.h>
 
 /*
- * Pamięć w selektorze jest Normal-NC, a I-cache bywa wyłączony, więc pętle
- * bajt-po-bajcie są bardzo wolne. Kopiujemy 8 B naraz (po wyrównaniu źródła;
- * zapis może być niewyrównany — mmu_init czyści SCTLR.A).
- * UWAGA: bez -fno-tree-loop-distribute-patterns GCC zamieniłby te pętle
- * z powrotem na wywołanie memcpy (rekurencja).
+ * Memory in teto is Normal-NC and the I-cache is sometimes off, so byte loops
+ * are very slow. Copy 8 bytes at a time once the source is aligned; the store
+ * may be unaligned because mmu_init clears SCTLR.A.
+ * Without -fno-tree-loop-distribute-patterns GCC would turn these loops back
+ * into a memcpy call (recursion).
  */
 typedef uint64_t __attribute__((may_alias)) u64a;
 typedef uint64_t __attribute__((may_alias, aligned(1))) u64u;
@@ -56,7 +56,7 @@ void *memmove(void *dst, const void *src, size_t n)
 	if (d < s || d >= s + n)
 		return memcpy(dst, src, n);
 
-	/* d > s, nakładanie: kopiuj od końca */
+	/* d > s, overlap: copy from the end */
 	d += n;
 	s += n;
 	while (n && ((uintptr_t)s & 7)) {

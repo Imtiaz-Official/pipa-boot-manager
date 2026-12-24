@@ -1,8 +1,8 @@
 /*
- * GPT partition lookup & read over UFS (logical block = 4096).
+ * GPT partition lookup and read over UFS (logical block = 4096).
  *
- * Duży odczyt idzie DMA prosto do celu (gdy cel jest wyrównany do 4 KiB),
- * w innym wypadku przez 1 MiB bufor pośredni + memcpy.
+ * A large read DMAs straight to the destination when it is 4 KiB aligned.
+ * Otherwise it goes through a 1 MiB bounce buffer plus memcpy.
  */
 #include "gpt.h"
 #include "minilibc.h"
@@ -74,7 +74,7 @@ int gpt_find_lun(uint8_t lun, const char *name, struct gpt_part *out)
 	uint32_t num_entries, entry_size, blks;
 	int rc;
 
-	/* nagłówek GPT = LBA 1 */
+	/* GPT header is LBA 1 */
 	rc = ufs_read_blocks(lun, 1, 1, bounce);
 	if (rc)
 		return rc;
@@ -93,7 +93,7 @@ int gpt_find_lun(uint8_t lun, const char *name, struct gpt_part *out)
 	if (num_entries == 0)
 		return -12;
 
-	/* cała tablica wpisów jedną komendą (max 256 * 4096 B = 1 MiB) */
+	/* whole entry array in one command (max 256 * 4096 B = 1 MiB) */
 	blks = (num_entries * entry_size + UFS_BLOCK_SIZE - 1) / UFS_BLOCK_SIZE;
 	rc = ufs_read_blocks(lun, (uint32_t)entry_lba, blks, bounce);
 	if (rc)
@@ -174,13 +174,13 @@ int gpt_read(const struct gpt_part *part, uint64_t byte_off, void *dst, uint32_t
 		uint32_t lba, chunk, nblk;
 		int rc;
 
-		/* READ(10) — LBA 32-bit */
+		/* READ(10) uses a 32-bit LBA */
 		if (abs_lba > 0xffffffffULL)
 			return -6;
 		lba = (uint32_t)abs_lba;
 
 		if (!skip && len >= UFS_BLOCK_SIZE && !((uintptr_t)out & 0xfffu)) {
-			/* szybka ścieżka: pełne bloki, DMA prosto do celu */
+			/* fast path: whole blocks, DMA straight to the destination */
 			nblk = len / UFS_BLOCK_SIZE;
 			if (nblk > UFS_MAX_BLOCKS)
 				nblk = UFS_MAX_BLOCKS;
@@ -189,7 +189,7 @@ int gpt_read(const struct gpt_part *part, uint64_t byte_off, void *dst, uint32_t
 				return rc;
 			chunk = nblk * UFS_BLOCK_SIZE;
 		} else {
-			/* nierówny początek / koniec / cel: przez bufor pośredni */
+			/* unaligned start, end, or destination: bounce buffer */
 			chunk = BOUNCE_SIZE - skip;
 			if (chunk > len)
 				chunk = len;
@@ -205,4 +205,22 @@ int gpt_read(const struct gpt_part *part, uint64_t byte_off, void *dst, uint32_t
 		len -= chunk;
 	}
 	return 0;
+}
+
+int gpt_write_first_block(const struct gpt_part *part, const void *src)
+{
+	int rc;
+
+	if (!part || !src)
+		return -1;
+	if (part->size_bytes < UFS_BLOCK_SIZE)
+		return -2;
+	if ((uintptr_t)src & 0xfffu)
+		return -3;
+	if (part->first_lba > 0xffffffffULL)
+		return -6;
+	rc = ufs_write_lba(part->lun, (uint32_t)part->first_lba, src);
+	if (rc)
+		return rc;
+	return ufs_sync_cache(part->lun);
 }

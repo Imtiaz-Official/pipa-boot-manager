@@ -201,7 +201,7 @@ mmu_init:
 	str	x5, [x6]
 	mrs	x4, sctlr_el1
 	orr	x4, x4, #1
-	bic	x4, x4, #(1 << 1)	/* A=0: niewyrównane dostępy ok (memcpy) */
+	bic	x4, x4, #(1 << 1)	/* A=0: unaligned accesses are allowed (memcpy) */
 	bic	x4, x4, #(1 << 2)
 	bic	x4, x4, #(1 << 12)
 	bic	x4, x4, #(1 << 19)
@@ -258,8 +258,8 @@ mmu_bad:
 	ret
 
 /*
- * Przełącz aktywny TTBR0 na kopię mmu_table (4 KiB aligned, np. 0xa7f01000),
- * żeby memcpy w trampolinie nad 0xa0000000 nie nadpisywało żywej tablicy stron.
+ * Switch the active TTBR0 to a copy of mmu_table (4 KiB aligned, e.g. 0xa7f01000)
+ * so the trampoline memcpy above 0xa0000000 does not overwrite the live page table.
  */
 .global mmu_switch_table
 mmu_switch_table:
@@ -456,7 +456,7 @@ trampoline_code_start:
 	mov	x3, xzr
 	br	x9
 
-/* x0=start x1=end — dc civac po liniach z CTR_EL0 */
+/* x0=start x1=end: dc civac by cache line size from CTR_EL0 */
 tramp_dcache_civac:
 	mrs	x2, ctr_el0
 	ubfx	x2, x2, #16, #4

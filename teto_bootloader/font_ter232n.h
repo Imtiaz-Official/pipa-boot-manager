@@ -50,5 +50,5 @@ int fb_print_y(void);
 void fb_print_set_color(uint32_t fg, uint32_t bg);
 void fb_print(const char *str);
 void fb_printf(const char *fmt, ...);
-/* Szybkie wypełnienie wierszy [y0,y1) — bez scrolla. */
+/* Fast fill of rows [y0, y1). Does not scroll. */
 void fb_fill_rows(int y0, int y1, uint32_t color);
