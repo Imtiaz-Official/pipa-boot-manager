@@ -56,8 +56,8 @@ pipa_boot_manager.Image.gz-dtb: pipa_boot_manager.bin
 	  cp pipa_boot_manager.bin.gz $@; \
 	fi
 
-pipa_boot_manager.img: pipa_boot_manager.Image.gz-dtb
-	mkbootimg \
+pipa_boot_manager.img: pipa_boot_manager.Image.gz-dtb pack_bootimg.py
+	python3 pack_bootimg.py \
 		--kernel pipa_boot_manager.Image.gz-dtb \
 		--base 0xa0000000 \
 		--kernel_offset 0x00080000 \
