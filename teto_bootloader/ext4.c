@@ -76,7 +76,7 @@ static uint64_t inode_size(const uint8_t *in)
 }
 
 static int extent_lookup(struct ext4 *fs, const uint8_t *node, uint32_t file_blk,
-			 uint64_t *phys_out)
+			 uint64_t *phys_out, uint32_t *contig_out)
 {
 	uint16_t magic = rd16(node);
 	uint16_t entries = rd16(node + 2);
@@ -90,11 +90,14 @@ static int extent_lookup(struct ext4 *fs, const uint8_t *node, uint32_t file_blk
 		for (i = 0; i < entries; i++) {
 			const uint8_t *e = node + 12 + i * 12;
 			uint32_t start = rd32(e);
-			uint16_t len = rd16(e + 4);
+			uint16_t raw_len = rd16(e + 4);
+			uint16_t len = raw_len <= 32768u ? raw_len : (uint16_t)(raw_len - 32768u);
 			uint64_t phys = rd32(e + 8) | ((uint64_t)rd16(e + 6) << 32);
 
 			if (file_blk >= start && file_blk < start + len) {
 				*phys_out = phys + (file_blk - start);
+				if (contig_out)
+					*contig_out = (start + len) - file_blk;
 				return 0;
 			}
 		}
@@ -111,19 +114,19 @@ static int extent_lookup(struct ext4 *fs, const uint8_t *node, uint32_t file_blk
 		if (file_blk >= start && file_blk < next) {
 			if (read_fs_block(fs, leaf, blk_buf))
 				return -12;
-			return extent_lookup(fs, blk_buf, file_blk, phys_out);
+			return extent_lookup(fs, blk_buf, file_blk, phys_out, contig_out);
 		}
 	}
 	return -13;
 }
 
-static int map_block(struct ext4 *fs, const uint8_t *inode, uint32_t file_blk,
-		     uint64_t *phys_out)
+static int map_block_run(struct ext4 *fs, const uint8_t *inode, uint32_t file_blk,
+			 uint64_t *phys_out, uint32_t *contig_out)
 {
 	uint32_t flags = rd32(inode + 32);
 
 	if (flags & EXT4_EXTENTS_FL)
-		return extent_lookup(fs, inode + 40, file_blk, phys_out);
+		return extent_lookup(fs, inode + 40, file_blk, phys_out, contig_out);
 
 	/* Classic direct blocks only — enough for tiny files if extents off. */
 	if (file_blk < 12) {
@@ -132,9 +135,17 @@ static int map_block(struct ext4 *fs, const uint8_t *inode, uint32_t file_blk,
 		if (!b)
 			return -14;
 		*phys_out = b;
+		if (contig_out)
+			*contig_out = 1u;
 		return 0;
 	}
 	return -15;
+}
+
+static int map_block(struct ext4 *fs, const uint8_t *inode, uint32_t file_blk,
+		     uint64_t *phys_out)
+{
+	return map_block_run(fs, inode, file_blk, phys_out, 0);
 }
 
 typedef int (*dir_cb)(const char *name, unsigned nlen, uint32_t ino, uint8_t ft,
@@ -330,28 +341,40 @@ int ext4_read_file(struct ext4 *fs, const char *path, void *dst,
 
 	while (left) {
 		uint64_t phys;
-		uint32_t chunk = fs->block_size;
+		uint32_t contig = 1u;
+		uint32_t nblk, chunk;
 
-		if (chunk > left)
-			chunk = left;
-		rc = map_block(fs, inode, bi, &phys);
+		rc = map_block_run(fs, inode, bi, &phys, &contig);
 		if (rc) {
 			fb_printf("ext4: map %s blk=%u rc=%d\n", path, bi, rc);
 			return -80;
 		}
-		if (chunk == fs->block_size && !((uintptr_t)(out + off) & 0xfffu) &&
-		    fs->block_size == 4096u) {
-			rc = read_fs_block(fs, phys, out + off);
+		if (left >= fs->block_size && fs->block_size == 4096u &&
+		    !((uintptr_t)(out + off) & 0xfffu)) {
+			nblk = left / fs->block_size;
+			if (nblk > contig)
+				nblk = contig;
+			if (nblk > 256u)
+				nblk = 256u;
+			chunk = nblk * fs->block_size;
+			rc = blk_read(fs->part, phys * fs->block_size, out + off, chunk);
+			if (rc)
+				return -81;
+			off += chunk;
+			left -= chunk;
+			bi += nblk;
 		} else {
+			chunk = fs->block_size;
+			if (chunk > left)
+				chunk = left;
 			rc = read_fs_block(fs, phys, blk_buf);
-			if (!rc)
-				memcpy(out + off, blk_buf, chunk);
+			if (rc)
+				return -81;
+			memcpy(out + off, blk_buf, chunk);
+			off += chunk;
+			left -= chunk;
+			bi++;
 		}
-		if (rc)
-			return -81;
-		off += chunk;
-		left -= chunk;
-		bi++;
 	}
 	return 0;
 }

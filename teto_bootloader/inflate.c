@@ -1,11 +1,12 @@
 #include "inflate.h"
 #include "minilibc.h"
 
-/* Standard RFC 1951 / 1952 DEFLATE & gzip inflate (public-domain algorithm). */
+/* Fast RFC 1951 / 1952 DEFLATE & gzip inflate with 8-bit Huffman LUT and table CRC32. */
 
 struct inf_tree {
 	uint16_t counts[16];
 	uint16_t symbols[288];
+	uint16_t fast[256]; /* bits [8:0] = sym, bits [15:12] = code_len (0 = slow path) */
 };
 
 struct inf_state {
@@ -26,17 +27,56 @@ static uint32_t rd32_le(const uint8_t *p)
 	       ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+static uint32_t crc_tab[256];
+static int crc_tab_ready;
+
+static void init_crc_tab(void)
+{
+	uint32_t i, b;
+
+	if (crc_tab_ready)
+		return;
+	for (i = 0; i < 256u; i++) {
+		uint32_t c = i;
+		for (b = 0; b < 8u; b++)
+			c = (c >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(c & 1u)));
+		crc_tab[i] = c;
+	}
+	crc_tab_ready = 1;
+}
+
 static uint32_t crc32_ieee(const uint8_t *data, uint32_t len)
 {
 	uint32_t crc = 0xFFFFFFFFu;
-	uint32_t i, b;
+	uint32_t i = 0;
 
-	for (i = 0; i < len; i++) {
-		crc ^= data[i];
-		for (b = 0; b < 8; b++)
-			crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(crc & 1u)));
+	init_crc_tab();
+	while (i < len && ((uintptr_t)(data + i) & 3u)) {
+		crc = crc_tab[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
+		i++;
+	}
+	while (i + 4u <= len) {
+		uint32_t w = *(const uint32_t *)(const void *)(data + i);
+		crc ^= w;
+		crc = crc_tab[crc & 0xFFu] ^ (crc >> 8);
+		crc = crc_tab[crc & 0xFFu] ^ (crc >> 8);
+		crc = crc_tab[crc & 0xFFu] ^ (crc >> 8);
+		crc = crc_tab[crc & 0xFFu] ^ (crc >> 8);
+		i += 4u;
+	}
+	while (i < len) {
+		crc = crc_tab[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
+		i++;
 	}
 	return ~crc;
+}
+
+static inline void refill_bits(struct inf_state *s)
+{
+	while (s->bitcnt <= 24u && s->pos < s->src_len) {
+		s->bitbuf |= (uint32_t)s->src[s->pos++] << s->bitcnt;
+		s->bitcnt += 8u;
+	}
 }
 
 static int get_bits(struct inf_state *s, unsigned n, uint32_t *val)
@@ -56,37 +96,84 @@ static int get_bits(struct inf_state *s, unsigned n, uint32_t *val)
 static int build_tree(struct inf_tree *t, const uint8_t *lengths, unsigned num_syms)
 {
 	uint16_t offs[16];
+	uint16_t sym_code[288];
+	uint8_t sym_len[288];
 	unsigned i, sum = 0;
 
 	for (i = 0; i < 16u; i++)
 		t->counts[i] = 0;
+	for (i = 0; i < 256u; i++)
+		t->fast[i] = 0;
 	for (i = 0; i < num_syms; i++) {
 		if (lengths[i] > 15u)
 			return -1;
 		t->counts[lengths[i]]++;
+		sym_len[i] = lengths[i];
 	}
 	if (t->counts[0] == num_syms)
 		return 0;
 
-	for (i = 1u; i < 16u; i++) {
-		offs[i] = (uint16_t)sum;
-		sum += t->counts[i];
+	{
+		unsigned code = 0;
+		for (i = 1u; i < 16u; i++) {
+			offs[i] = (uint16_t)sum;
+			sum += t->counts[i];
+			sym_code[i] = (uint16_t)code;
+			code = (code + t->counts[i]) << 1;
+		}
 	}
 	if (sum > 288u)
 		return -2;
 
 	for (i = 0; i < num_syms; i++) {
 		uint8_t l = lengths[i];
-		if (l)
-			t->symbols[offs[l]++] = (uint16_t)i;
+		if (l) {
+			uint16_t slot = offs[l]++;
+			t->symbols[slot] = (uint16_t)i;
+		}
 	}
+
+	/* Populate 8-bit reversed LUT for codes with length <= 8. */
+	{
+		unsigned idx = 0, code = 0, len;
+		for (len = 1u; len <= 8u; len++) {
+			unsigned cnt = t->counts[len];
+			unsigned k;
+			for (k = 0; k < cnt; k++) {
+				unsigned c = code + k;
+				unsigned rev = 0, b, fill;
+				for (b = 0; b < len; b++) {
+					if (c & (1u << (len - 1u - b)))
+						rev |= 1u << b;
+				}
+				fill = 1u << len;
+				for (b = rev; b < 256u; b += fill)
+					t->fast[b] = (uint16_t)((len << 12) | t->symbols[idx + k]);
+			}
+			idx += cnt;
+			code = (code + cnt) << 1;
+		}
+	}
+	(void)sym_code;
+	(void)sym_len;
 	return 0;
 }
 
-static int decode_sym(struct inf_state *s, const struct inf_tree *t, int *sym)
+static inline int decode_sym(struct inf_state *s, const struct inf_tree *t, int *sym)
 {
+	uint16_t entry;
 	int code = 0, first = 0, index = 0;
 	unsigned len;
+
+	refill_bits(s);
+	entry = t->fast[s->bitbuf & 0xFFu];
+	if (entry && (unsigned)(entry >> 12) <= s->bitcnt) {
+		unsigned l = entry >> 12;
+		s->bitbuf >>= l;
+		s->bitcnt -= l;
+		*sym = (int)(entry & 0x1FFu);
+		return 0;
+	}
 
 	for (len = 1u; len <= 15u; len++) {
 		uint32_t bit = 0;
@@ -256,9 +343,15 @@ static int inflate_block_codes(struct inf_state *s, const struct inf_tree *lt,
 			if (dist == 0 || dist > s->out || s->out + len > s->dst_cap)
 				return -8;
 
-			while (len--) {
-				s->dst[s->out] = s->dst[s->out - dist];
-				s->out++;
+			{
+				uint8_t *d = s->dst + s->out;
+				const uint8_t *src_p = d - dist;
+				uint32_t k = 0;
+				while (k < len) {
+					d[k] = src_p[k];
+					k++;
+				}
+				s->out += len;
 			}
 		}
 	}
@@ -285,26 +378,25 @@ int gzip_decompress(const uint8_t *src, uint32_t src_len,
 	flg = src[3];
 	off = 10u;
 
-	if (flg & 0x04u) { /* FEXTRA */
+	if (flg & 0x04u) {
 		uint32_t xlen;
 		if (off + 2u > src_len)
 			return -2;
 		xlen = (uint32_t)src[off] | ((uint32_t)src[off + 1u] << 8);
 		off += 2u + xlen;
 	}
-	if (flg & 0x08u) { /* FNAME */
+	if (flg & 0x08u) {
 		while (off < src_len && src[off] != 0)
 			off++;
 		off++;
 	}
-	if (flg & 0x10u) { /* FCOMMENT */
+	if (flg & 0x10u) {
 		while (off < src_len && src[off] != 0)
 			off++;
 		off++;
 	}
-	if (flg & 0x02u) { /* FHCRC */
+	if (flg & 0x02u)
 		off += 2u;
-	}
 	if (off >= src_len)
 		return -3;
 
@@ -325,6 +417,8 @@ int gzip_decompress(const uint8_t *src, uint32_t src_len,
 		if (btype == 0u) {
 			uint32_t len, nlen;
 
+			if (s.bitcnt >= 8u)
+				s.pos -= s.bitcnt / 8u;
 			s.bitbuf = 0;
 			s.bitcnt = 0;
 			if (s.pos + 4u > s.src_len)
@@ -357,7 +451,6 @@ int gzip_decompress(const uint8_t *src, uint32_t src_len,
 		}
 	} while (!bfinal);
 
-	/* Advance to byte boundary for 8-byte gzip trailer (CRC32 + ISIZE) */
 	if (s.bitcnt >= 8u) {
 		uint32_t back = s.bitcnt / 8u;
 		s.pos -= back;

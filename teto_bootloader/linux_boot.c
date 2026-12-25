@@ -17,6 +17,7 @@
 #include "inflate.h"
 #include "libfdt.h"
 #include "minilibc.h"
+#include "ui.h"
 #include "vol.h"
 
 #define LOAD_KERNEL_BASE   0xa4000000ULL
@@ -232,6 +233,7 @@ int linux_boot_entry(const struct boot_entry *entry)
 	}
 	fb_printf("cmdline: %s\n", cmdline);
 
+	ui_draw_status_pill("Loading device tree...", UI_TEXT_HI, UI_COL_LINUX, 15);
 	if (load_spec(entry->dtb, (void *)(uintptr_t)(LOAD_DTB_ADDR + DTB_CAP),
 		      DTB_CAP, &dtb_sz, "dtb"))
 		return -4;
@@ -249,12 +251,14 @@ int linux_boot_entry(const struct boot_entry *entry)
 	{
 		uint32_t rd_cap = (uint32_t)(LOAD_END_LIMIT - LOAD_RAMDISK_ADDR);
 
+		ui_draw_status_pill("Loading initramfs...", UI_TEXT_HI, UI_COL_LINUX, 35);
 		if (load_spec(entry->initrd,
 			      (void *)(uintptr_t)LOAD_RAMDISK_ADDR, rd_cap,
 			      &rd_sz, "initrd"))
 			return -7;
 	}
 
+	ui_draw_status_pill("Loading kernel image...", UI_TEXT_HI, UI_COL_LINUX, 60);
 	if (load_spec(entry->kernel, kstage, KERNEL_STAGE_CAP,
 		      &raw_sz, "Image")) {
 		char part[BOOT_PART_MAX];
@@ -281,6 +285,7 @@ int linux_boot_entry(const struct boot_entry *entry)
 		return -8;
 	}
 	if (gzip_is_gzip(kstage, raw_sz)) {
+		ui_draw_status_pill("Decompressing kernel...", UI_TEXT_HI, UI_COL_LINUX, 80);
 		rc = gzip_decompress(kstage, raw_sz, kbuf,
 				     (uint32_t)KERNEL_MAX_SIZE, &kern_sz);
 		if (rc != 0) {
@@ -296,6 +301,7 @@ int linux_boot_entry(const struct boot_entry *entry)
 		memcpy(kbuf, kstage, raw_sz);
 		kern_sz = raw_sz;
 	}
+	ui_draw_status_pill("Starting Linux kernel...", UI_TEXT_HI, UI_COL_LINUX, 100);
 	khdr = kbuf;
 	if (kern_sz < 64 || rd32_le(khdr + 56) != ARM64_IMAGE_MAGIC) {
 		fb_printf("not arm64 Image magic=%x\n",
