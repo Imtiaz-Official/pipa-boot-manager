@@ -25,6 +25,7 @@ jobs:
             build-essential \
             gcc-aarch64-linux-gnu \
             binutils-aarch64-linux-gnu \
+            libc6-dev-arm64-cross \
             mkbootimg \
             python3 \
             python3-pil \
