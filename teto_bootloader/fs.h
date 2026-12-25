@@ -22,6 +22,8 @@ int fs_mount(struct fs *fs, const struct blkdev *part);
 int fs_read_file(struct fs *fs, const char *path, void *dst,
 		 uint32_t dst_cap, uint32_t *out_size);
 int fs_ls(struct fs *fs, const char *path);
+int fs_find_prefix(struct fs *fs, const char *dir, const char *prefix,
+		   char *best_name, unsigned cap);
 
 /* Detect FAT32/F2FS/ext4 and copy the filesystem volume label. */
 int fs_read_label(const struct blkdev *part, char *label, unsigned cap);

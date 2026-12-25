@@ -115,3 +115,11 @@ int vol_read_file(struct vol *v, const char *path, void *dst,
 		return -1;
 	return fs_read_file(&v->fs, path, dst, dst_cap, out_size);
 }
+
+int vol_find_prefix(struct vol *v, const char *dir, const char *prefix,
+		    char *best_name, unsigned cap)
+{
+	if (!v || !v->mounted)
+		return -1;
+	return fs_find_prefix(&v->fs, dir, prefix, best_name, cap);
+}

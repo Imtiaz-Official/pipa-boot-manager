@@ -1,20 +1,38 @@
 #pragma once
 
-#define BOOT_CFG_MAX 8
+#define BOOT_CFG_MAX 10
 #define BOOT_PATH_MAX 192
 #define BOOT_CMDLINE_MAX 512
 #define BOOT_TITLE_MAX 48
+#define BOOT_SUB_MAX 72
 #define BOOT_PART_MAX 48
 
 enum boot_type {
 	BOOT_ANDROID = 1,
 	BOOT_LINUX = 2,
+	BOOT_FASTBOOT = 3,
+	BOOT_REBOOT = 4,
+	BOOT_POWEROFF = 5,
+};
+
+enum os_kind {
+	OS_AUTO = 0,
+	OS_ANDROID = 1,
+	OS_UBUNTU = 2,
+	OS_FEDORA = 3,
+	OS_ARCH = 4,
+	OS_LINUX = 5,
+	OS_FASTBOOT = 6,
+	OS_REBOOT = 7,
+	OS_POWEROFF = 8,
 };
 
 struct boot_entry {
 	char id[24];
 	char title[BOOT_TITLE_MAX];
+	char subtitle[BOOT_SUB_MAX];
 	int type;
+	int os_kind;
 	char kernel[BOOT_PATH_MAX];
 	char initrd[BOOT_PATH_MAX];
 	char dtb[BOOT_PATH_MAX];

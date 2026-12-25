@@ -14,6 +14,7 @@
 #include "boot_state.h"
 #include "font_ter232n.h"
 #include "fs.h"
+#include "inflate.h"
 #include "libfdt.h"
 #include "minilibc.h"
 #include "vol.h"
@@ -22,6 +23,8 @@
 #define TRAMPOLINE_ADDR    0xa7f00000ULL
 #define TRAMP_MMU_ADDR     0xa7f01000ULL
 #define LOAD_DTB_ADDR      0xa8000000ULL
+#define LOAD_KERNEL_STAGE  0xaa000000ULL
+#define KERNEL_STAGE_CAP   (48u * 1024u * 1024u)
 #define LOAD_RAMDISK_ADDR  0xb0800000ULL
 #define LOAD_END_LIMIT     0xbbb00000ULL
 #define KERNEL_MAX_SIZE    (TRAMPOLINE_ADDR - LOAD_KERNEL_BASE)
@@ -191,9 +194,10 @@ int linux_boot_entry(const struct boot_entry *entry)
 	static char cmdline[CMDLINE_MAX];
 	uint8_t abl_mem_reg[64];
 	int abl_mem_len = 0;
+	uint8_t *kstage = (uint8_t *)(uintptr_t)LOAD_KERNEL_STAGE;
 	uint8_t *kbuf = (uint8_t *)(uintptr_t)LOAD_KERNEL_BASE;
 	void *dtb = (void *)(uintptr_t)LOAD_DTB_ADDR;
-	uint32_t kern_sz = 0, rd_sz = 0, dtb_sz = 0, cmd_sz = 0;
+	uint32_t raw_sz = 0, kern_sz = 0, rd_sz = 0, dtb_sz = 0, cmd_sz = 0;
 	uint64_t text_off, image_size, kernel_addr;
 	const uint8_t *khdr;
 	int chosen, rc;
@@ -251,8 +255,8 @@ int linux_boot_entry(const struct boot_entry *entry)
 			return -7;
 	}
 
-	if (load_spec(entry->kernel, kbuf, (uint32_t)KERNEL_MAX_SIZE,
-		      &kern_sz, "Image")) {
+	if (load_spec(entry->kernel, kstage, KERNEL_STAGE_CAP,
+		      &raw_sz, "Image")) {
 		char part[BOOT_PART_MAX];
 		char path[BOOT_PATH_MAX];
 		char dir[BOOT_PATH_MAX];
@@ -275,6 +279,22 @@ int linux_boot_entry(const struct boot_entry *entry)
 		if (vol_mount(&boot_vol, part) == 0)
 			fs_ls(&boot_vol.fs, dir);
 		return -8;
+	}
+	if (gzip_is_gzip(kstage, raw_sz)) {
+		rc = gzip_decompress(kstage, raw_sz, kbuf,
+				     (uint32_t)KERNEL_MAX_SIZE, &kern_sz);
+		if (rc != 0) {
+			fb_printf("gzip decompress failed (rc=%d)\n", rc);
+			return -9;
+		}
+		fb_printf("gzip -> %u B\n", kern_sz);
+	} else {
+		if (raw_sz > KERNEL_MAX_SIZE) {
+			fb_printf("Image too big (%u)\n", raw_sz);
+			return -9;
+		}
+		memcpy(kbuf, kstage, raw_sz);
+		kern_sz = raw_sz;
 	}
 	khdr = kbuf;
 	if (kern_sz < 64 || rd32_le(khdr + 56) != ARM64_IMAGE_MAGIC) {

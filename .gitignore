@@ -1,67 +1,18 @@
-# Prerequisites
+# Build outputs & object files
 *.d
-
-# Object files
 *.o
 *.ko
 *.obj
 *.elf
+*.bin
+*.bin.gz
+*.Image.gz-dtb
+*.img
 
-# Linker output
-*.ilk
-*.map
-*.exp
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Libraries
-*.lib
-*.a
-*.la
-*.lo
-
-# Shared objects (inc. Windows DLLs)
-*.dll
-*.so
-*.so.*
-*.dylib
-
-# Executables
-*.exe
-*.out
-*.app
-*.i*86
-*.x86_64
-*.hex
-
-# Debug files
-*.dSYM/
-*.su
-*.idb
-*.pdb
-
-# Kernel Module Compile Results
-*.mod*
-*.cmd
-.tmp_versions/
-modules.order
-Module.symvers
-Mkfile.old
-dkms.conf
-
-# debug information files
-*.dwo
-
-# teto_bootloader build
-teto_bootloader/teto_bootloader.elf
-teto_bootloader/teto_bootloader.bin
-teto_bootloader/teto_bootloader.bin.gz
-teto_bootloader/teto_bootloader.Image.gz-dtb
-teto_bootloader/teto_bootloader.img
-teto_bootloader/teto_bootloader-*.img
-teto_bootloader/teto_img.c
-teto_bootloader/teto_img.h
+# Generated build dirs
 teto_bootloader/out/
 /out/
+teto_bootloader/pipa_boot_manager.*
+teto_bootloader/teto_bootloader.*
+teto_bootloader/teto_img.c
+teto_bootloader/teto_img.h

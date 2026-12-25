@@ -18,3 +18,5 @@ int vol_find(const char *spec, struct gpt_part *out);
 int vol_mount(struct vol *v, const char *spec);
 int vol_read_file(struct vol *v, const char *path, void *dst,
 		  uint32_t dst_cap, uint32_t *out_size);
+int vol_find_prefix(struct vol *v, const char *dir, const char *prefix,
+		    char *best_name, unsigned cap);

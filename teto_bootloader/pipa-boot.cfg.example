@@ -1,0 +1,42 @@
+# Pipa Boot Manager configuration
+# Searched automatically at:
+#   - /boot/pipa-boot.cfg  (or /pipa-boot.cfg)
+#   - /boot/teto/teto.cfg  (legacy compatible)
+# across PARTLABEL=linux, LABEL=ubuntu_pipa, LABEL=fedora_pipa, LABEL=arch_rootfs, PARTLABEL=cust.
+#
+# If no config file exists, Pipa Boot Manager automatically probes /boot/ on
+# Linux partitions (Ubuntu, Fedora, Arch) for vmlinuz-* / Image and initrd/initramfs!
+
+default=ubuntu
+timeout=3
+
+[ubuntu]
+title=Ubuntu 26.04 LTS
+subtitle=Linux 7.0.0-pipa · Partition ubuntu_pipa
+type=linux
+os=ubuntu
+kernel=LABEL=ubuntu_pipa:/boot/vmlinuz
+initrd=LABEL=ubuntu_pipa:/boot/initrd.img
+dtb=LABEL=ubuntu_pipa:/boot/dtb-qcom/sm8250-xiaomi-pipa.dtb
+cmdline=console=ttyMSM0,115200n8 fbcon=rotate:1 root=LABEL=ubuntu_pipa rw quiet splash
+
+[fedora]
+title=Fedora 43 Workstation
+subtitle=Linux 7.1.7-4.pipa.fc45 · Partition fedora_pipa
+type=linux
+os=fedora
+kernel=LABEL=fedora_pipa:/boot/vmlinuz
+initrd=LABEL=fedora_pipa:/boot/initramfs.img
+dtb=LABEL=fedora_pipa:/boot/sm8250-xiaomi-pipa.dtb
+cmdline=console=ttyMSM0,115200n8 fbcon=rotate:1 root=LABEL=fedora_pipa rw rhgb quiet
+
+[android]
+title=HyperOS / Android
+type=android
+os=android
+
+[fastboot]
+title=Fastboot Mode
+subtitle=Enter Qualcomm ABL Fastboot interface
+type=fastboot
+os=fastboot

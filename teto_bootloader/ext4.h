@@ -18,3 +18,5 @@ int ext4_mount(struct ext4 *fs, const struct blkdev *part);
 int ext4_read_file(struct ext4 *fs, const char *path, void *dst,
 		   uint32_t dst_cap, uint32_t *out_size);
 int ext4_ls(struct ext4 *fs, const char *path);
+int ext4_find_prefix(struct ext4 *fs, const char *dir, const char *prefix,
+		     char *best_name, unsigned cap);

@@ -121,9 +121,75 @@ void boot_cfg_fallback(struct boot_cfg *cfg)
 	cfg->timeout_s = 0;
 
 	copy_str(cfg->e[0].id, sizeof(cfg->e[0].id), "android");
-	copy_str(cfg->e[0].title, sizeof(cfg->e[0].title), "Android");
+	copy_str(cfg->e[0].title, sizeof(cfg->e[0].title), "HyperOS / Android");
 	cfg->e[0].type = BOOT_ANDROID;
+	cfg->e[0].os_kind = OS_ANDROID;
 	cfg->n = 1;
+}
+
+static int parse_os_kind(const char *val)
+{
+	if (!strcmp(val, "android") || !strcmp(val, "hyperos"))
+		return OS_ANDROID;
+	if (!strcmp(val, "ubuntu"))
+		return OS_UBUNTU;
+	if (!strcmp(val, "fedora"))
+		return OS_FEDORA;
+	if (!strcmp(val, "arch"))
+		return OS_ARCH;
+	if (!strcmp(val, "fastboot"))
+		return OS_FASTBOOT;
+	if (!strcmp(val, "reboot"))
+		return OS_REBOOT;
+	if (!strcmp(val, "poweroff") || !strcmp(val, "shutdown"))
+		return OS_POWEROFF;
+	if (!strcmp(val, "linux"))
+		return OS_LINUX;
+	return OS_AUTO;
+}
+
+static int contains_ci(const char *hay, const char *needle)
+{
+	unsigned i, n = 0;
+
+	while (needle[n])
+		n++;
+	if (!n)
+		return 1;
+	for (i = 0; hay[i]; i++) {
+		unsigned j = 0;
+		while (j < n && hay[i + j]) {
+			char a = hay[i + j], b = needle[j];
+			if (a >= 'A' && a <= 'Z')
+				a = (char)(a + 32);
+			if (b >= 'A' && b <= 'Z')
+				b = (char)(b + 32);
+			if (a != b)
+				break;
+			j++;
+		}
+		if (j == n)
+			return 1;
+	}
+	return 0;
+}
+
+static int infer_os_kind(const struct boot_entry *e)
+{
+	if (e->type == BOOT_ANDROID)
+		return OS_ANDROID;
+	if (e->type == BOOT_FASTBOOT)
+		return OS_FASTBOOT;
+	if (contains_ci(e->id, "ubuntu") || contains_ci(e->title, "ubuntu") ||
+	    contains_ci(e->kernel, "ubuntu"))
+		return OS_UBUNTU;
+	if (contains_ci(e->id, "fedora") || contains_ci(e->title, "fedora") ||
+	    contains_ci(e->kernel, "fedora"))
+		return OS_FEDORA;
+	if (contains_ci(e->id, "arch") || contains_ci(e->title, "arch") ||
+	    contains_ci(e->kernel, "arch"))
+		return OS_ARCH;
+	return OS_LINUX;
 }
 
 int boot_cfg_parse(struct boot_cfg *cfg, const char *text, unsigned len)
@@ -179,16 +245,32 @@ int boot_cfg_parse(struct boot_cfg *cfg, const char *text, unsigned len)
 			memset(cur, 0, sizeof(*cur));
 			copy_str(cur->id, sizeof(cur->id), val);
 			copy_str(cur->title, sizeof(cur->title), val);
-			if (!strcmp(val, "android"))
+			if (!strcmp(val, "android")) {
 				cur->type = BOOT_ANDROID;
-			else
+				cur->os_kind = OS_ANDROID;
+			} else if (!strcmp(val, "fastboot")) {
+				cur->type = BOOT_FASTBOOT;
+				cur->os_kind = OS_FASTBOOT;
+			} else if (!strcmp(val, "reboot")) {
+				cur->type = BOOT_REBOOT;
+				cur->os_kind = OS_REBOOT;
+			} else if (!strcmp(val, "poweroff") || !strcmp(val, "shutdown")) {
+				cur->type = BOOT_POWEROFF;
+				cur->os_kind = OS_POWEROFF;
+			} else {
 				cur->type = BOOT_LINUX;
+				cur->os_kind = OS_AUTO;
+			}
 			continue;
 		}
 		if (!cur)
 			continue;
 		if (!strcmp(key, "title"))
 			copy_str(cur->title, sizeof(cur->title), val);
+		else if (!strcmp(key, "subtitle"))
+			copy_str(cur->subtitle, sizeof(cur->subtitle), val);
+		else if (!strcmp(key, "os"))
+			cur->os_kind = parse_os_kind(val);
 		else if (!strcmp(key, "kernel"))
 			copy_str(cur->kernel, sizeof(cur->kernel), val);
 		else if (!strcmp(key, "initrd"))
@@ -200,6 +282,8 @@ int boot_cfg_parse(struct boot_cfg *cfg, const char *text, unsigned len)
 	}
 
 	for (i = 0; i < cfg->n; i++) {
+		if (cfg->e[i].os_kind == OS_AUTO)
+			cfg->e[i].os_kind = infer_os_kind(&cfg->e[i]);
 		if (cfg->e[i].type != BOOT_LINUX)
 			continue;
 		if (!spec_ok(cfg->e[i].kernel) || !spec_ok(cfg->e[i].initrd) ||

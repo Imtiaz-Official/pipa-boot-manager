@@ -1,5 +1,13 @@
 #include "font_ter232n.h"
 #include "minilibc.h"
+#include "ui_assets.h"
+
+static int g_console_quiet;
+
+void fb_set_quiet(int quiet)
+{
+	g_console_quiet = quiet ? 1 : 0;
+}
 
 static int glyph_for(uint32_t cp)
 {
@@ -179,7 +187,9 @@ void fb_fill_rows(int y0, int y1, uint32_t color)
 		return;
 	fb_fill_pixels(fb + (unsigned)y0 * FB_STRIDE,
 		       (unsigned)(y1 - y0) * FB_STRIDE, color);
+#if defined(__aarch64__)
 	asm volatile("dsb sy" ::: "memory");
+#endif
 }
 
 int fb_text_width(const char *utf8, int scale)
@@ -210,7 +220,9 @@ void fb_fill_rect(int x, int y, int w, int h, uint32_t color)
 	for (int py = y0; py < y1; py++)
 		fb_fill_pixels(fb + (unsigned)py * FB_STRIDE + (unsigned)x0,
 			       (unsigned)(x1 - x0), color);
+#if defined(__aarch64__)
 	asm volatile("dsb sy" ::: "memory");
+#endif
 }
 
 void fb_draw_rect(int x, int y, int w, int h, int thickness, uint32_t color)
@@ -277,7 +289,9 @@ void fb_draw_rle565(int x, int y, int w, int h, int scale,
 			}
 		}
 	}
+#if defined(__aarch64__)
 	asm volatile("dsb sy" ::: "memory");
+#endif
 }
 
 void fb_print_goto(int x, int y)
@@ -300,6 +314,8 @@ void fb_print_set_color(uint32_t fg, uint32_t bg)
 
 void fb_print(const char *str)
 {
+	if (g_console_quiet)
+		return;
 	while (*str) {
 		if (*str == '\n') {
 			print_y += cell_h;
@@ -325,7 +341,9 @@ void fb_print(const char *str)
 				print_y = print_top;
 		}
 	}
+#if defined(__aarch64__)
 	asm volatile("dsb sy" ::: "memory");
+#endif
 }
 
 /* Minimal freestanding formatter -> fb_print. Supports %s %c %d %u %x %X %p %%. */
@@ -489,13 +507,294 @@ static void vformat(char *buf, unsigned cap, const char *fmt, va_list ap)
 	buf[pos] = 0;
 }
 
+void fb_snprintf(char *buf, unsigned cap, const char *fmt, ...)
+{
+	va_list ap;
+
+	if (!buf || !cap)
+		return;
+	va_start(ap, fmt);
+	vformat(buf, cap, fmt, ap);
+	va_end(ap);
+}
+
 void fb_printf(const char *fmt, ...)
 {
 	char buf[256];
 	va_list ap;
 
+	if (g_console_quiet)
+		return;
 	va_start(ap, fmt);
 	vformat(buf, sizeof(buf), fmt, ap);
 	va_end(ap);
 	fb_print(buf);
+}
+
+/* ---- Landscape (2880 x 1800) rotated & antialiased drawing primitives ---- */
+
+static inline void put_lpx(int lx, int ly, uint32_t col)
+{
+	volatile uint32_t *fb = (volatile uint32_t *)FB_ADDR;
+	int px = (FB_WIDTH - 1) - ly;
+	int py = lx;
+	fb[(unsigned)py * FB_STRIDE + (unsigned)px] = col;
+}
+
+static uint32_t lerp_argb(uint32_t bg, uint32_t fg, unsigned a)
+{
+	unsigned inv;
+	unsigned r, g, b;
+
+	if (a == 0u)
+		return bg;
+	if (a >= 255u)
+		return fg | 0xFF000000u;
+	inv = 255u - a;
+	r = (((fg >> 16) & 0xFFu) * a + ((bg >> 16) & 0xFFu) * inv + 127u) / 255u;
+	g = (((fg >> 8) & 0xFFu) * a + ((bg >> 8) & 0xFFu) * inv + 127u) / 255u;
+	b = ((fg & 0xFFu) * a + (bg & 0xFFu) * inv + 127u) / 255u;
+	return 0xFF000000u | (r << 16) | (g << 8) | b;
+}
+
+void fb_lflush(void)
+{
+#if defined(__aarch64__)
+	asm volatile("dsb sy" ::: "memory");
+#endif
+}
+
+void fb_lfill_rect(int x, int y, int w, int h, uint32_t color)
+{
+	int x0 = x < 0 ? 0 : x;
+	int y0 = y < 0 ? 0 : y;
+	int x1 = x + w > LAND_W ? LAND_W : x + w;
+	int y1 = y + h > LAND_H ? LAND_H : y + h;
+	volatile uint32_t *fb = (volatile uint32_t *)FB_ADDR;
+	int lx, ly;
+
+	if (x0 >= x1 || y0 >= y1)
+		return;
+
+	/* Inner loop along ly maps cleanly to decreasing px in one contiguous FB row. */
+	for (lx = x0; lx < x1; lx++) {
+		volatile uint32_t *row = fb + (unsigned)lx * FB_STRIDE;
+		for (ly = y0; ly < y1; ly++)
+			row[(FB_WIDTH - 1) - ly] = color;
+	}
+	fb_lflush();
+}
+
+static unsigned isqrt_u32(unsigned v)
+{
+	unsigned x = v, y;
+	if (!v)
+		return 0;
+	y = (x + 1u) >> 1;
+	while (y < x) {
+		x = y;
+		y = (x + v / x) >> 1;
+	}
+	return x;
+}
+
+void fb_lfill_round_rect(int x, int y, int w, int h, int radius, uint32_t color)
+{
+	fb_lcard_round(x, y, w, h, radius, 0, color, color, color);
+}
+
+void fb_lcard_round(int x, int y, int w, int h, int radius, int border,
+		    uint32_t bg_outer, uint32_t fill, uint32_t border_col)
+{
+	int lx, ly;
+	int x0 = x < 0 ? 0 : x;
+	int y0 = y < 0 ? 0 : y;
+	int x1 = x + w > LAND_W ? LAND_W : x + w;
+	int y1 = y + h > LAND_H ? LAND_H : y + h;
+	int r = radius;
+
+	if (w <= 0 || h <= 0 || x0 >= x1 || y0 >= y1)
+		return;
+	if (r * 2 > w)
+		r = w / 2;
+	if (r * 2 > h)
+		r = h / 2;
+	if (r < 0)
+		r = 0;
+
+	/* Fill center vertical band quickly without corner distance math */
+	if (border <= 0) {
+		fb_lfill_rect(x + r, y, w - 2 * r, h, fill);
+		fb_lfill_rect(x, y + r, r, h - 2 * r, fill);
+		fb_lfill_rect(x + w - r, y + r, r, h - 2 * r, fill);
+	} else {
+		fb_lfill_rect(x + r, y + border, w - 2 * r, h - 2 * border, fill);
+		fb_lfill_rect(x + border, y + r, r - border, h - 2 * r, fill);
+		fb_lfill_rect(x + w - r, y + r, r - border, h - 2 * r, fill);
+		fb_lfill_rect(x + r, y, w - 2 * r, border, border_col);
+		fb_lfill_rect(x + r, y + h - border, w - 2 * r, border, border_col);
+		fb_lfill_rect(x, y + r, border, h - 2 * r, border_col);
+		fb_lfill_rect(x + w - border, y + r, border, h - 2 * r, border_col);
+	}
+
+	/* Four antialiased corners */
+	if (r > 0) {
+		unsigned r_outer256 = (unsigned)r * 256u;
+		unsigned r_inner256 = (r > border) ? (unsigned)(r - border) * 256u : 0u;
+		int cy_top = y + r;
+		int cy_bot = y + h - r - 1;
+		int cx_left = x + r;
+		int cx_right = x + w - r - 1;
+		int corner;
+
+		for (corner = 0; corner < 4; corner++) {
+			int sx0 = (corner & 1) ? (x + w - r) : x;
+			int sy0 = (corner & 2) ? (y + h - r) : y;
+			int cx = (corner & 1) ? cx_right : cx_left;
+			int cy = (corner & 2) ? cy_bot : cy_top;
+
+			for (lx = sx0; lx < sx0 + r; lx++) {
+				int dx = lx - cx;
+				if (lx < 0 || lx >= LAND_W)
+					continue;
+				for (ly = sy0; ly < sy0 + r; ly++) {
+					int dy = ly - cy;
+					unsigned dist256;
+					uint32_t c;
+
+					if (ly < 0 || ly >= LAND_H)
+						continue;
+					dist256 = isqrt_u32((unsigned)(dx * dx + dy * dy) * 65536u);
+					if (dist256 >= r_outer256 + 128u) {
+						c = bg_outer;
+					} else if (border <= 0) {
+						if (dist256 <= r_outer256 - 128u)
+							c = fill;
+						else {
+							unsigned a = (r_outer256 + 128u - dist256) * 255u / 256u;
+							c = lerp_argb(bg_outer, fill, a);
+						}
+					} else {
+						if (dist256 <= r_inner256 - 128u) {
+							c = fill;
+						} else if (dist256 < r_inner256 + 128u) {
+							unsigned a = (dist256 - (r_inner256 - 128u)) * 255u / 256u;
+							c = lerp_argb(fill, border_col, a);
+						} else if (dist256 <= r_outer256 - 128u) {
+							c = border_col;
+						} else {
+							unsigned a = (r_outer256 + 128u - dist256) * 255u / 256u;
+							c = lerp_argb(bg_outer, border_col, a);
+						}
+					}
+					put_lpx(lx, ly, c);
+				}
+			}
+		}
+	}
+	fb_lflush();
+}
+
+void fb_ldraw_argb(int x, int y, int w, int h, const uint32_t *argb, uint32_t bg)
+{
+	int ix, iy;
+
+	if (!argb || w <= 0 || h <= 0)
+		return;
+	for (ix = 0; ix < w; ix++) {
+		int lx = x + ix;
+		if (lx < 0 || lx >= LAND_W)
+			continue;
+		for (iy = 0; iy < h; iy++) {
+			int ly = y + iy;
+			uint32_t src;
+			unsigned a;
+
+			if (ly < 0 || ly >= LAND_H)
+				continue;
+			src = argb[(unsigned)iy * (unsigned)w + (unsigned)ix];
+			a = (src >> 24) & 0xFFu;
+			if (a)
+				put_lpx(lx, ly, lerp_argb(bg, src, a));
+		}
+	}
+	fb_lflush();
+}
+
+static const struct ui_glyph *find_ui_glyph(const struct ui_font *f, uint32_t cp)
+{
+	unsigned i;
+
+	if (!f)
+		return 0;
+	for (i = 0; i < f->count; i++) {
+		if (f->glyphs[i].cp == cp)
+			return &f->glyphs[i];
+	}
+	for (i = 0; i < f->count; i++) {
+		if (f->glyphs[i].cp == '?')
+			return &f->glyphs[i];
+	}
+	return 0;
+}
+
+int fb_ltext_width(const struct ui_font *f, const char *utf8)
+{
+	int w = 0;
+
+	if (!f || !utf8)
+		return 0;
+	while (*utf8 && *utf8 != '\n') {
+		uint32_t cp;
+		const struct ui_glyph *g;
+		utf8 += utf8_next(utf8, &cp);
+		g = find_ui_glyph(f, cp);
+		if (g)
+			w += g->adv;
+	}
+	return w;
+}
+
+void fb_lputs(int x, int y, const struct ui_font *f, const char *utf8,
+	      uint32_t fg, uint32_t bg)
+{
+	int cur_x = x;
+
+	if (!f || !utf8)
+		return;
+	while (*utf8) {
+		uint32_t cp;
+		const struct ui_glyph *g;
+		int gx, gy;
+
+		if (*utf8 == '\n') {
+			cur_x = x;
+			y += f->line_h;
+			utf8++;
+			continue;
+		}
+		utf8 += utf8_next(utf8, &cp);
+		g = find_ui_glyph(f, cp);
+		if (!g)
+			continue;
+		if (g->w && g->h) {
+			const uint8_t *bm = f->bitmap + g->offset;
+			for (gx = 0; gx < g->w; gx++) {
+				int lx = cur_x + g->ox + gx;
+				if (lx < 0 || lx >= LAND_W)
+					continue;
+				for (gy = 0; gy < g->h; gy++) {
+					int ly = y + g->oy + gy;
+					unsigned a;
+					if (ly < 0 || ly >= LAND_H)
+						continue;
+					a = bm[(unsigned)gy * (unsigned)g->w + (unsigned)gx];
+					if (a)
+						put_lpx(lx, ly, lerp_argb(bg, fg, a));
+				}
+			}
+		}
+		cur_x += g->adv;
+	}
+	fb_lflush();
 }

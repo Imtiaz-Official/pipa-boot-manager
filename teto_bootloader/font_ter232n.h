@@ -7,10 +7,16 @@
 #include <stdint.h>
 #include <stdarg.h>
 
+#ifndef FB_ADDR
 #define FB_ADDR   0x9c000000UL
+#endif
 #define FB_WIDTH  1800
 #define FB_HEIGHT 2880
 #define FB_STRIDE FB_WIDTH
+
+/* Rotated 90deg CW for landscape Xiaomi Pad 6 display (2880 x 1800). */
+#define LAND_W FB_HEIGHT
+#define LAND_H FB_WIDTH
 
 #define FONT_W 16
 #define FONT_H 32
@@ -48,7 +54,21 @@ void fb_draw_rle565(int x, int y, int w, int h, int scale,
 void fb_print_goto(int x, int y);
 int fb_print_y(void);
 void fb_print_set_color(uint32_t fg, uint32_t bg);
+void fb_set_quiet(int quiet);
 void fb_print(const char *str);
+void fb_snprintf(char *buf, unsigned cap, const char *fmt, ...);
 void fb_printf(const char *fmt, ...);
 /* Fast fill of rows [y0, y1). Does not scroll. */
 void fb_fill_rows(int y0, int y1, uint32_t color);
+
+/* Landscape antialiased drawing helpers (x in 0..2879, y in 0..1799). */
+struct ui_font;
+void fb_lfill_rect(int x, int y, int w, int h, uint32_t color);
+void fb_lfill_round_rect(int x, int y, int w, int h, int radius, uint32_t color);
+void fb_lcard_round(int x, int y, int w, int h, int radius, int border,
+		    uint32_t bg_outer, uint32_t fill, uint32_t border_col);
+void fb_ldraw_argb(int x, int y, int w, int h, const uint32_t *argb, uint32_t bg);
+int fb_ltext_width(const struct ui_font *f, const char *utf8);
+void fb_lputs(int x, int y, const struct ui_font *f, const char *utf8,
+	      uint32_t fg, uint32_t bg);
+void fb_lflush(void);

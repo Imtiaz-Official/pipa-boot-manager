@@ -23,6 +23,7 @@ int android_boot_probe(struct android_boot_parts *out);
 
 /* Read os_version / os_patch_level from boot_a and boot_b and print them. */
 void android_print_slot_os_versions(void);
+int android_get_slot_info(char slot, char *buf, unsigned cap);
 
 /*
  * If boot_b's os_version differs from boot_a, RMW the first page of boot_b.

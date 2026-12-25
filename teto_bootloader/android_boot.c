@@ -224,6 +224,39 @@ void android_print_slot_os_versions(void)
 	print_one_slot_os_version('b');
 }
 
+int android_get_slot_info(char slot, char *buf, unsigned cap)
+{
+	struct gpt_part boot;
+	uint32_t hdr_ver = 0, os_ver = 0;
+	unsigned a, b, c, y, m;
+
+	if (!buf || cap < 8)
+		return -1;
+	buf[0] = 0;
+	memset(&boot, 0, sizeof(boot));
+	if (gpt_find_lun(LUN_BOOT_FW, slot == 'b' ? "boot_b" : "boot_a", &boot) != 0 &&
+	    gpt_find(slot == 'b' ? "boot_b" : "boot_a", &boot) != 0)
+		return -2;
+	if (read_boot_os_version(&boot, &hdr_ver, &os_ver) != 0)
+		return -3;
+
+	a = (os_ver >> 25) & 0x7fu;
+	b = (os_ver >> 18) & 0x7fu;
+	c = (os_ver >> 11) & 0x7fu;
+	y = ((os_ver >> 4) & 0x7fu) + 2000u;
+	m = os_ver & 0xfu;
+	if (c)
+		fb_snprintf(buf, cap, "HyperOS / Android %u.%u.%u · %u-%02u · Slot %c",
+			    a, b, c, y, m, slot == 'b' ? 'B' : 'A');
+	else if (b)
+		fb_snprintf(buf, cap, "HyperOS / Android %u.%u · %u-%02u · Slot %c",
+			    a, b, y, m, slot == 'b' ? 'B' : 'A');
+	else
+		fb_snprintf(buf, cap, "HyperOS / Android %u · %u-%02u · Slot %c",
+			    a, y, m, slot == 'b' ? 'B' : 'A');
+	return 0;
+}
+
 static int find_boot_slot(char slot, struct gpt_part *out)
 {
 	const char *name = (slot == 'b') ? "boot_b" : "boot_a";

@@ -393,3 +393,58 @@ int ext4_ls(struct ext4 *fs, const char *path)
 	fb_printf("(%u entries)\n", ctx.count);
 	return 0;
 }
+
+struct prefix_ctx {
+	const char *prefix;
+	unsigned pfx_len;
+	char *best;
+	unsigned cap;
+	int found;
+};
+
+static int prefix_cb(const char *name, unsigned nlen, uint32_t ino, uint8_t ft,
+		     void *v)
+{
+	struct prefix_ctx *c = v;
+
+	(void)ino;
+	if (ft == EXT4_FT_DIR || nlen < c->pfx_len)
+		return 0;
+	if (strncmp(name, c->prefix, c->pfx_len) != 0)
+		return 0;
+	if (nlen >= c->cap)
+		return 0;
+	if (!c->found || strcmp(name, c->best) > 0) {
+		memcpy(c->best, name, nlen);
+		c->best[nlen] = 0;
+		c->found = 1;
+	}
+	return 0;
+}
+
+int ext4_find_prefix(struct ext4 *fs, const char *dir, const char *prefix,
+		     char *best_name, unsigned cap)
+{
+	uint8_t inode[256] __attribute__((aligned(8)));
+	uint32_t ino;
+	uint8_t ft;
+	struct prefix_ctx ctx;
+	int rc;
+
+	if (!fs || !fs->mounted || !dir || !prefix || !best_name || cap < 2)
+		return -1;
+	best_name[0] = 0;
+	rc = ext4_lookup(fs, dir, &ino, &ft);
+	if (rc)
+		return rc;
+	rc = read_inode(fs, ino, inode);
+	if (rc)
+		return rc;
+	ctx.prefix = prefix;
+	ctx.pfx_len = (unsigned)strlen(prefix);
+	ctx.best = best_name;
+	ctx.cap = cap;
+	ctx.found = 0;
+	walk_dir(fs, inode, prefix_cb, &ctx);
+	return ctx.found ? 0 : -2;
+}

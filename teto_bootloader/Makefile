@@ -15,9 +15,9 @@ endif
 CFLAGS += $(EXTRA_CFLAGS)
 LDFLAGS = -T linker.ld -Wl,--build-id=none -Wl,-n
 
-.PHONY: all clean disasm
+.PHONY: all clean disasm assets
 
-all: teto_bootloader.img
+all: pipa_boot_manager.img teto_bootloader.img
 
 LIBFDT_SRCS = libfdt/fdt.c libfdt/fdt_ro.c libfdt/fdt_rw.c libfdt/fdt_wip.c \
               libfdt/fdt_strerror.c libfdt/fdt_sw.c libfdt/fdt_overlay.c
@@ -26,39 +26,39 @@ LIBUFDT_SRCS = libufdt/ufdt_overlay.c libufdt/ufdt_convert.c libufdt/ufdt_node.c
                libufdt/ufdt_node_pool.c libufdt/ufdt_prop_dict.c \
                libufdt/ufdt_sysdeps_boot.c libufdt/ufdt_qsort.c
 
-SRCS = start.S main.c font.c font_ter232n.c teto_img.c keys.c ufs.c gpt.c \
-       blk.c f2fs.c ext4.c fat32.c fs.c vol.c android_boot.c linux_boot.c \
+SRCS = start.S main.c font.c font_ter232n.c ui.c ui_assets.c keys.c ufs.c gpt.c \
+       blk.c f2fs.c ext4.c fat32.c fs.c vol.c inflate.c android_boot.c linux_boot.c \
        boot_state.c minilibc.c boot_cfg.c $(LIBFDT_SRCS) $(LIBUFDT_SRCS)
 
-teto_img.h teto_img.c: teto.webp gen_teto.py
-	python3 gen_teto.py teto.webp
+assets:
+	python3 gen_ui_assets.py
 
-teto_bootloader.elf: $(SRCS) \
-		font_ter232n.h teto_img.h keys.h ufs.h gpt.h blk.h f2fs.h ext4.h \
-		fat32.h fs.h vol.h android_boot.h linux_boot.h boot_state.h minilibc.h \
-		boot_cfg.h pipa.h libfdt/libfdt.h libfdt/libfdt_env.h \
+pipa_boot_manager.elf: $(SRCS) \
+		font_ter232n.h ui.h ui_assets.h keys.h ufs.h gpt.h blk.h f2fs.h ext4.h \
+		fat32.h fs.h vol.h inflate.h android_boot.h linux_boot.h boot_state.h \
+		minilibc.h boot_cfg.h pipa.h libfdt/libfdt.h libfdt/libfdt_env.h \
 		libufdt/include/ufdt_overlay.h linker.ld
 	$(CC) $(CFLAGS) $(LDFLAGS) $(SRCS) -o $@
 
-teto_bootloader.bin: teto_bootloader.elf
+pipa_boot_manager.bin: pipa_boot_manager.elf
 	$(OBJCOPY) -O binary $< $@
-	@python3 -c "import struct,sys; b=open('teto_bootloader.bin','rb').read(64); \
-	  sz=struct.unpack_from('<Q',b,16)[0]; fs=__import__('os').path.getsize('teto_bootloader.bin'); \
+	@python3 -c "import struct,sys; b=open('pipa_boot_manager.bin','rb').read(64); \
+	  sz=struct.unpack_from('<Q',b,16)[0]; fs=__import__('os').path.getsize('pipa_boot_manager.bin'); \
 	  print(f'image_size={sz} file={fs}'); \
 	  sys.exit(0 if sz==fs else 1)"
 
-teto_bootloader.Image.gz-dtb: teto_bootloader.bin
-	gzip -n -c teto_bootloader.bin > teto_bootloader.bin.gz
+pipa_boot_manager.Image.gz-dtb: pipa_boot_manager.bin
+	gzip -n -c pipa_boot_manager.bin > pipa_boot_manager.bin.gz
 	@if [ -f "$(DTB)" ]; then \
-	  cat teto_bootloader.bin.gz "$(DTB)" > $@; \
+	  cat pipa_boot_manager.bin.gz "$(DTB)" > $@; \
 	else \
 	  echo "warning: $(DTB) missing; packing gzip without appended DTB"; \
-	  cp teto_bootloader.bin.gz $@; \
+	  cp pipa_boot_manager.bin.gz $@; \
 	fi
 
-teto_bootloader.img: teto_bootloader.Image.gz-dtb
+pipa_boot_manager.img: pipa_boot_manager.Image.gz-dtb
 	mkbootimg \
-		--kernel teto_bootloader.Image.gz-dtb \
+		--kernel pipa_boot_manager.Image.gz-dtb \
 		--base 0xa0000000 \
 		--kernel_offset 0x00080000 \
 		--ramdisk_offset 0x01000000 \
@@ -68,13 +68,15 @@ teto_bootloader.img: teto_bootloader.Image.gz-dtb
 		--pagesize 4096 \
 		-o $@
 	@echo "built $@"
-	@unpack_bootimg --boot_img $@ 2>&1 | sed -n '1,18p'
 
-disasm: teto_bootloader.elf
+teto_bootloader.img: pipa_boot_manager.img
+	cp -f $< $@
+
+disasm: pipa_boot_manager.elf
 	$(OBJDUMP) -d $< | head -100
 
 clean:
-	rm -f teto_bootloader.elf teto_bootloader.bin teto_bootloader.bin.gz \
-		teto_bootloader.Image.gz-dtb teto_bootloader.img \
-		teto_img.c teto_img.h
+	rm -f pipa_boot_manager.elf pipa_boot_manager.bin pipa_boot_manager.bin.gz \
+		pipa_boot_manager.Image.gz-dtb pipa_boot_manager.img \
+		teto_bootloader.img
 	rm -rf out

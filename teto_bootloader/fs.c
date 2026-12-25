@@ -145,3 +145,13 @@ int fs_ls(struct fs *fs, const char *path)
 		return fat32_ls(&fs->fat32, path);
 	return -1;
 }
+
+int fs_find_prefix(struct fs *fs, const char *dir, const char *prefix,
+		   char *best_name, unsigned cap)
+{
+	if (!fs || !fs->mounted)
+		return -1;
+	if (fs->kind == FS_EXT4)
+		return ext4_find_prefix(&fs->ext4, dir, prefix, best_name, cap);
+	return -2;
+}
