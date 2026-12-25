@@ -21,6 +21,7 @@ static int ufs_ok;
 static int linux_ok;
 static int android_ok;
 static char status_badge[64];
+static char last_probe_note[48];
 
 void exc_report(uint64_t esr, uint64_t far, uint64_t elr)
 {
@@ -214,19 +215,45 @@ static int try_config(const char *part, const char *path)
 	return 0;
 }
 
-static int try_autodetect_linux(const char *part)
+static int append_autodetected_linux(const char *part, uint8_t *seen_luns,
+				     uint64_t *seen_lbas, unsigned *seen_n)
 {
-	char kname[128], rname[128], kpath[BOOT_PATH_MAX], rpath[BOOT_PATH_MAX], dtbpath[BOOT_PATH_MAX];
+	char kname[128], modver[128], rname[128];
+	char kpath[BOOT_PATH_MAX], rpath[BOOT_PATH_MAX], dtbpath[BOOT_PATH_MAX];
 	char title[BOOT_TITLE_MAX];
+	const char *kver = "";
 	int os_kind = OS_LINUX;
-	struct boot_entry *le, *ae;
+	struct boot_entry *le;
+	unsigned si;
+
+	if (cfg.n >= BOOT_CFG_MAX - 1)
+		return -10;
 
 	if (vol_mount(&cfg_vol, part) != 0)
 		return -1;
 
-	/* Find kernel image */
+	/* Skip duplicate volume aliases (e.g. PARTLABEL=linux == LABEL=fedora_pipa). */
+	for (si = 0; si < *seen_n; si++) {
+		if (seen_luns[si] == cfg_vol.part.lun &&
+		    seen_lbas[si] == cfg_vol.part.first_lba)
+			return -11;
+	}
+	if (*seen_n < BOOT_CFG_MAX) {
+		seen_luns[*seen_n] = cfg_vol.part.lun;
+		seen_lbas[*seen_n] = cfg_vol.part.first_lba;
+		(*seen_n)++;
+	}
+
+	modver[0] = 0;
+	if (vol_find_dir(&cfg_vol, "/usr/lib/modules", modver, sizeof(modver)) != 0)
+		vol_find_dir(&cfg_vol, "/lib/modules", modver, sizeof(modver));
+
+	/* 1. Find kernel image */
+	kname[0] = 0;
+	kpath[0] = 0;
 	if (vol_find_prefix(&cfg_vol, "/boot", "vmlinuz-", kname, sizeof(kname)) == 0) {
 		fb_snprintf(kpath, sizeof(kpath), "/boot/%s", kname);
+		kver = kname + 8;
 	} else if (file_exists_on(&cfg_vol, "/boot/vmlinuz")) {
 		copy_str_safe(kname, sizeof(kname), "vmlinuz");
 		copy_str_safe(kpath, sizeof(kpath), "/boot/vmlinuz");
@@ -236,11 +263,30 @@ static int try_autodetect_linux(const char *part)
 	} else if (file_exists_on(&cfg_vol, "/boot/Image")) {
 		copy_str_safe(kname, sizeof(kname), "Image");
 		copy_str_safe(kpath, sizeof(kpath), "/boot/Image");
-	} else {
-		return -2;
+	} else if (modver[0]) {
+		char cand[BOOT_PATH_MAX];
+		fb_snprintf(cand, sizeof(cand), "/usr/lib/modules/%s/vmlinuz", modver);
+		if (file_exists_on(&cfg_vol, cand)) {
+			fb_snprintf(kname, sizeof(kname), "vmlinuz-%s", modver);
+			copy_str_safe(kpath, sizeof(kpath), cand);
+			kver = modver;
+		} else {
+			fb_snprintf(cand, sizeof(cand), "/lib/modules/%s/vmlinuz", modver);
+			if (file_exists_on(&cfg_vol, cand)) {
+				fb_snprintf(kname, sizeof(kname), "vmlinuz-%s", modver);
+				copy_str_safe(kpath, sizeof(kpath), cand);
+				kver = modver;
+			}
+		}
 	}
+	if (!kpath[0])
+		return -2;
 
-	/* Find matching initrd / initramfs */
+	if (!kver[0] && modver[0])
+		kver = modver;
+
+	/* 2. Find matching initrd / initramfs (check /boot and Fedora /usr/lib/modules) */
+	rpath[0] = 0;
 	if (vol_find_prefix(&cfg_vol, "/boot", "initrd.img-", rname, sizeof(rname)) == 0) {
 		fb_snprintf(rpath, sizeof(rpath), "/boot/%s", rname);
 	} else if (vol_find_prefix(&cfg_vol, "/boot", "initramfs-", rname, sizeof(rname)) == 0) {
@@ -249,38 +295,64 @@ static int try_autodetect_linux(const char *part)
 		copy_str_safe(rpath, sizeof(rpath), "/boot/initrd.img");
 	} else if (file_exists_on(&cfg_vol, "/boot/initramfs.img")) {
 		copy_str_safe(rpath, sizeof(rpath), "/boot/initramfs.img");
-	} else {
-		return -3;
+	} else if (kver[0]) {
+		static const char *const rfmt[] = {
+			"/usr/lib/modules/%s/initramfs-%s.img",
+			"/usr/lib/modules/%s/initramfs.img",
+			"/lib/modules/%s/initramfs-%s.img",
+			"/lib/modules/%s/initramfs.img",
+		};
+		unsigned ri;
+		for (ri = 0; ri < sizeof(rfmt) / sizeof(rfmt[0]); ri++) {
+			char cand[BOOT_PATH_MAX];
+			fb_snprintf(cand, sizeof(cand), rfmt[ri], kver, kver);
+			if (file_exists_on(&cfg_vol, cand)) {
+				copy_str_safe(rpath, sizeof(rpath), cand);
+				break;
+			}
+		}
 	}
+	if (!rpath[0])
+		return -3;
 
-	/* Find DTB (avoid symlinks: use devicetree or firmware path) */
+	/* 3. Find DTB across Fedora/Ubuntu/Arch regular file locations */
 	dtbpath[0] = 0;
-	if (!strncmp(kname, "vmlinuz-", 8) && kname[8]) {
-		char cand[BOOT_PATH_MAX];
-		fb_snprintf(cand, sizeof(cand), "/lib/modules/%s/devicetree", kname + 8);
-		if (file_exists_on(&cfg_vol, cand)) {
-			copy_str_safe(dtbpath, sizeof(dtbpath), cand);
-		} else {
-			fb_snprintf(cand, sizeof(cand), "/usr/lib/modules/%s/devicetree", kname + 8);
-			if (file_exists_on(&cfg_vol, cand))
+	if (kver[0]) {
+		static const char *const dfmt[] = {
+			"/usr/lib/modules/%s/devicetree",
+			"/usr/lib/modules/%s/dtb",
+			"/usr/lib/modules/%s/dtb/qcom/sm8250-xiaomi-pipa.dtb",
+			"/lib/modules/%s/devicetree",
+			"/lib/modules/%s/dtb",
+			"/lib/modules/%s/dtb/qcom/sm8250-xiaomi-pipa.dtb",
+		};
+		unsigned di;
+		for (di = 0; di < sizeof(dfmt) / sizeof(dfmt[0]); di++) {
+			char cand[BOOT_PATH_MAX];
+			fb_snprintf(cand, sizeof(cand), dfmt[di], kver);
+			if (file_exists_on(&cfg_vol, cand)) {
 				copy_str_safe(dtbpath, sizeof(dtbpath), cand);
+				break;
+			}
 		}
 	}
 	if (!dtbpath[0] && file_exists_on(&cfg_vol, "/usr/lib/firmware/pipa/sm8250-xiaomi-pipa.dtb"))
 		copy_str_safe(dtbpath, sizeof(dtbpath), "/usr/lib/firmware/pipa/sm8250-xiaomi-pipa.dtb");
 	if (!dtbpath[0] && file_exists_on(&cfg_vol, "/boot/sm8250-xiaomi-pipa.dtb"))
 		copy_str_safe(dtbpath, sizeof(dtbpath), "/boot/sm8250-xiaomi-pipa.dtb");
+	if (!dtbpath[0] && file_exists_on(&cfg_vol, "/boot/dtb"))
+		copy_str_safe(dtbpath, sizeof(dtbpath), "/boot/dtb");
 	if (!dtbpath[0])
 		return -4;
 
 	detect_os_release(&cfg_vol, title, sizeof(title), &os_kind);
 
-	memset(&cfg, 0, sizeof(cfg));
-	copy_str_safe(cfg.default_id, sizeof(cfg.default_id), "linux");
-	cfg.timeout_s = 3;
+	if (cfg.n == 0)
+		copy_str_safe(cfg.default_id, sizeof(cfg.default_id), "linux0");
 
 	le = &cfg.e[cfg.n++];
-	copy_str_safe(le->id, sizeof(le->id), "linux");
+	memset(le, 0, sizeof(*le));
+	fb_snprintf(le->id, sizeof(le->id), "linux%u", cfg.n - 1);
 	copy_str_safe(le->title, sizeof(le->title), title);
 	fb_snprintf(le->subtitle, sizeof(le->subtitle), "%s  ·  %s", kname, part);
 	le->type = BOOT_LINUX;
@@ -296,12 +368,6 @@ static int try_autodetect_linux(const char *part)
 			    part);
 	}
 
-	ae = &cfg.e[cfg.n++];
-	copy_str_safe(ae->id, sizeof(ae->id), "android");
-	copy_str_safe(ae->title, sizeof(ae->title), "HyperOS / Android");
-	ae->type = BOOT_ANDROID;
-	ae->os_kind = OS_ANDROID;
-
 	linux_ok = 1;
 	return 0;
 }
@@ -310,8 +376,8 @@ static void load_config(void)
 {
 	static const char *const cfg_vols[] = {
 		"PARTLABEL=linux",
-		"LABEL=ubuntu_pipa",
 		"LABEL=fedora_pipa",
+		"LABEL=ubuntu_pipa",
 		"LABEL=arch_rootfs",
 		"PARTLABEL=cust",
 	};
@@ -320,14 +386,13 @@ static void load_config(void)
 		"/boot/teto/teto.cfg",
 		"/teto/teto.cfg",
 	};
-	static const char *const auto_vols[] = {
-		"PARTLABEL=linux",
-		"LABEL=ubuntu_pipa",
-		"LABEL=fedora_pipa",
-	};
+	uint8_t seen_luns[BOOT_CFG_MAX];
+	uint64_t seen_lbas[BOOT_CFG_MAX];
+	unsigned seen_n = 0;
 	unsigned vi, pi;
 
 	linux_ok = 0;
+	last_probe_note[0] = 0;
 
 	for (vi = 0; vi < sizeof(cfg_vols) / sizeof(cfg_vols[0]); vi++) {
 		for (pi = 0; pi < sizeof(cfg_paths) / sizeof(cfg_paths[0]); pi++) {
@@ -338,11 +403,25 @@ static void load_config(void)
 		}
 	}
 
-	for (vi = 0; vi < sizeof(auto_vols) / sizeof(auto_vols[0]); vi++) {
-		if (try_autodetect_linux(auto_vols[vi]) == 0) {
-			enrich_entries();
-			return;
-		}
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.timeout_s = 3;
+
+	for (vi = 0; vi < sizeof(cfg_vols) / sizeof(cfg_vols[0]); vi++) {
+		int prc = append_autodetected_linux(cfg_vols[vi], seen_luns, seen_lbas, &seen_n);
+		if (prc != 0 && prc != -1 && prc != -11 && !last_probe_note[0])
+			fb_snprintf(last_probe_note, sizeof(last_probe_note),
+				    "%s rc=%d", cfg_vols[vi], prc);
+	}
+
+	if (linux_ok) {
+		struct boot_entry *ae = &cfg.e[cfg.n++];
+		memset(ae, 0, sizeof(*ae));
+		copy_str_safe(ae->id, sizeof(ae->id), "android");
+		copy_str_safe(ae->title, sizeof(ae->title), "HyperOS / Android");
+		ae->type = BOOT_ANDROID;
+		ae->os_kind = OS_ANDROID;
+		enrich_entries();
+		return;
 	}
 
 	boot_cfg_fallback(&cfg);
@@ -601,6 +680,8 @@ void main(uint64_t dtb_addr)
 		copy_str_safe(status_badge, sizeof(status_badge), "UFS Init Failed");
 	else if (android_ok && linux_ok)
 		copy_str_safe(status_badge, sizeof(status_badge), "UFS Ready  ·  Android A  ·  Linux B");
+	else if (android_ok && last_probe_note[0])
+		fb_snprintf(status_badge, sizeof(status_badge), "Android A  ·  %s", last_probe_note);
 	else if (android_ok)
 		copy_str_safe(status_badge, sizeof(status_badge), "UFS Ready  ·  Android Slot A");
 	else if (linux_ok)

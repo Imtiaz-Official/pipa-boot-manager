@@ -20,3 +20,4 @@ int vol_read_file(struct vol *v, const char *path, void *dst,
 		  uint32_t dst_cap, uint32_t *out_size);
 int vol_find_prefix(struct vol *v, const char *dir, const char *prefix,
 		    char *best_name, unsigned cap);
+int vol_find_dir(struct vol *v, const char *dir, char *best_name, unsigned cap);

@@ -155,3 +155,12 @@ int fs_find_prefix(struct fs *fs, const char *dir, const char *prefix,
 		return ext4_find_prefix(&fs->ext4, dir, prefix, best_name, cap);
 	return -2;
 }
+
+int fs_find_dir(struct fs *fs, const char *dir, char *best_name, unsigned cap)
+{
+	if (!fs || !fs->mounted)
+		return -1;
+	if (fs->kind == FS_EXT4)
+		return ext4_find_dir(&fs->ext4, dir, best_name, cap);
+	return -2;
+}

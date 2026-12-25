@@ -12,8 +12,11 @@
 #define EXT4_ROOT_INO      2u
 #define EXT4_EXTENT_MAGIC  0xF30Au
 #define EXT4_EXTENTS_FL    0x00080000u
+#define EXT4_FT_REG_FILE   1u
 #define EXT4_FT_DIR        2u
+#define EXT4_FT_SYMLINK    7u
 #define EXT4_S_IFDIR       0x4000u
+#define EXT4_S_IFREG       0x8000u
 #define EXT4_S_IFMT        0xF000u
 
 static uint8_t blk_buf[4096] __attribute__((aligned(4096)));
@@ -312,7 +315,7 @@ int ext4_read_file(struct ext4 *fs, const char *path, void *dst,
 	rc = read_inode(fs, ino, inode);
 	if (rc)
 		return rc;
-	if ((rd16(inode) & EXT4_S_IFMT) == EXT4_S_IFDIR)
+	if ((rd16(inode) & EXT4_S_IFMT) != EXT4_S_IFREG)
 		return -5;
 	(void)ft;
 
@@ -408,7 +411,7 @@ static int prefix_cb(const char *name, unsigned nlen, uint32_t ino, uint8_t ft,
 	struct prefix_ctx *c = v;
 
 	(void)ino;
-	if (ft == EXT4_FT_DIR || nlen < c->pfx_len)
+	if (ft == EXT4_FT_DIR || ft == EXT4_FT_SYMLINK || nlen < c->pfx_len)
 		return 0;
 	if (strncmp(name, c->prefix, c->pfx_len) != 0)
 		return 0;
@@ -420,6 +423,50 @@ static int prefix_cb(const char *name, unsigned nlen, uint32_t ino, uint8_t ft,
 		c->found = 1;
 	}
 	return 0;
+}
+
+static int dir_cb_newest(const char *name, unsigned nlen, uint32_t ino, uint8_t ft,
+			 void *v)
+{
+	struct prefix_ctx *c = v;
+
+	(void)ino;
+	if (ft != EXT4_FT_DIR || nlen == 0 || nlen >= c->cap)
+		return 0;
+	if (name[0] == '.' && (nlen == 1 || (nlen == 2 && name[1] == '.')))
+		return 0;
+	if (!c->found || strcmp(name, c->best) > 0) {
+		memcpy(c->best, name, nlen);
+		c->best[nlen] = 0;
+		c->found = 1;
+	}
+	return 0;
+}
+
+int ext4_find_dir(struct ext4 *fs, const char *dir, char *best_name, unsigned cap)
+{
+	uint8_t inode[256] __attribute__((aligned(8)));
+	uint32_t ino;
+	uint8_t ft;
+	struct prefix_ctx ctx;
+	int rc;
+
+	if (!fs || !fs->mounted || !dir || !best_name || cap < 2)
+		return -1;
+	best_name[0] = 0;
+	rc = ext4_lookup(fs, dir, &ino, &ft);
+	if (rc)
+		return rc;
+	rc = read_inode(fs, ino, inode);
+	if (rc)
+		return rc;
+	ctx.prefix = "";
+	ctx.pfx_len = 0;
+	ctx.best = best_name;
+	ctx.cap = cap;
+	ctx.found = 0;
+	walk_dir(fs, inode, dir_cb_newest, &ctx);
+	return ctx.found ? 0 : -2;
 }
 
 int ext4_find_prefix(struct ext4 *fs, const char *dir, const char *prefix,

@@ -20,3 +20,4 @@ int ext4_read_file(struct ext4 *fs, const char *path, void *dst,
 int ext4_ls(struct ext4 *fs, const char *path);
 int ext4_find_prefix(struct ext4 *fs, const char *dir, const char *prefix,
 		     char *best_name, unsigned cap);
+int ext4_find_dir(struct ext4 *fs, const char *dir, char *best_name, unsigned cap);

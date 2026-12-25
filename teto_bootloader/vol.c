@@ -123,3 +123,10 @@ int vol_find_prefix(struct vol *v, const char *dir, const char *prefix,
 		return -1;
 	return fs_find_prefix(&v->fs, dir, prefix, best_name, cap);
 }
+
+int vol_find_dir(struct vol *v, const char *dir, char *best_name, unsigned cap)
+{
+	if (!v || !v->mounted)
+		return -1;
+	return fs_find_dir(&v->fs, dir, best_name, cap);
+}

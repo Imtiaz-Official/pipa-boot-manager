@@ -15,7 +15,7 @@ int gpt_find_lun(uint8_t lun, const char *name, struct gpt_part *out);
 /* LUN 0, then 1..5. */
 int gpt_find(const char *name, struct gpt_part *out);
 
-#define GPT_LIST_MAX 64u
+#define GPT_LIST_MAX 128u
 
 /* Collect partitions from LUN 0..5. Returns 0 if at least one was found. */
 int gpt_list(struct gpt_part *out, unsigned cap, unsigned *n_out);
